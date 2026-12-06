@@ -1,0 +1,358 @@
+package vip.azar.dudutv
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.WindowManager
+import android.widget.BaseAdapter
+import android.widget.FrameLayout
+import android.widget.ListView
+import android.graphics.drawable.ColorDrawable
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.launch
+import java.io.File
+
+/** What to play. VOD items carry a progress key so playback resumes and shows in "continue watching". */
+data class PlayItem(
+    val url: String,
+    val title: String,
+    val headers: Map<String, String> = emptyMap(),
+    val altUrl: String? = null,
+    val live: Boolean = false,
+    val progressKey: String? = null,
+    val vod: VodItem? = null,
+    val epId: Int? = null,
+    val subs: Subs.Query? = null,
+    val liveKey: String? = null,
+)
+
+object PlayQueue {
+    var items: List<PlayItem> = emptyList()
+    var index = 0
+
+    fun play(ctx: Context, items: List<PlayItem>, index: Int, fromStart: Boolean = false) {
+        if (items.isEmpty()) return
+        this.items = items; this.index = index.coerceIn(0, items.size - 1)
+        ctx.startActivity(Intent(ctx, PlayerActivity::class.java).putExtra("fromStart", fromStart))
+    }
+}
+
+/** Plain View-based player so the remote's D-pad always reaches the controller. */
+class PlayerActivity : ComponentActivity() {
+    private lateinit var player: ExoPlayer
+    private lateinit var view: PlayerView
+    private lateinit var osd: TextView
+    private lateinit var panel: ListView
+    private lateinit var http: OkHttpDataSource.Factory
+    private val handler = Handler(Looper.getMainLooper())
+    private var triedAlt = false
+    private var subsChecked = false
+    private var audioChecked = false
+    private val item get() = PlayQueue.items[PlayQueue.index]
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (PlayQueue.items.isEmpty()) return finish()
+        http = OkHttpDataSource.Factory(Net.iptv)
+        player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)))
+            .setSeekBackIncrementMs(10_000)
+            .setSeekForwardIncrementMs(10_000)
+            .build()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setPreferredTextLanguages("he", "iw", "heb", "en")
+            .setPreferredAudioLanguages("en")
+            .build()
+        view = PlayerView(this).apply {
+            this.player = this@PlayerActivity.player
+            useController = true
+            controllerShowTimeoutMs = 4000
+            setShowSubtitleButton(true)
+            setShowFastForwardButton(true)
+            setShowRewindButton(true)
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+        osd = TextView(this).apply {
+            setTextColor(Color.parseColor("#F2C94C"))
+            setBackgroundColor(Color.parseColor("#CC07142A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            setPadding(40, 20, 40, 20)
+            textDirection = TextView.TEXT_DIRECTION_ANY_RTL
+        }
+        val root = FrameLayout(this)
+        root.addView(view)
+        root.addView(osd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(48, 40, 48, 0) })
+        panel = ListView(this).apply {
+            setBackgroundColor(Color.parseColor("#E0050E1F"))
+            divider = null
+            selector = ColorDrawable(Color.parseColor("#80D4A537"))
+            isFocusable = true
+            visibility = View.GONE
+            adapter = object : BaseAdapter() {
+                override fun getCount() = PlayQueue.items.size
+                override fun getItem(position: Int) = PlayQueue.items[position]
+                override fun getItemId(position: Int) = position.toLong()
+                override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                    val tv = (convertView as? TextView) ?: TextView(this@PlayerActivity).apply {
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+                        setPadding(36, 22, 36, 22)
+                        maxLines = 1
+                        textDirection = TextView.TEXT_DIRECTION_ANY_RTL
+                        gravity = Gravity.START
+                    }
+                    tv.text = "${position + 1}   ${PlayQueue.items[position].title}"
+                    tv.setTextColor(Color.parseColor(if (position == PlayQueue.index) "#F2C94C" else "#EEF2F8"))
+                    return tv
+                }
+            }
+            setOnItemClickListener { _, _, pos, _ -> PlayQueue.index = pos; load(); hidePanel() }
+        }
+        root.addView(panel, FrameLayout.LayoutParams((460 * resources.displayMetrics.density).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END))
+        setContentView(root)
+        if (item.live) view.useController = false
+
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); saveProgress() }
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state != Player.STATE_ENDED || item.live) return
+                saveProgress(done = true)
+                if (PlayQueue.index < PlayQueue.items.size - 1) { PlayQueue.index++; load(fromStart = true) } else finish()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val alt = item.altUrl
+                if (!triedAlt && alt != null) { triedAlt = true; load(urlOverride = alt); return }
+                showOsd("שגיאה בניגון: ${error.errorCodeName}")
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                checkAudio(tracks)
+                if (subsChecked || item.subs == null || tracks.isEmpty) return
+                subsChecked = true
+                val textLangs = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                    .flatMap { g -> (0 until g.length).mapNotNull { norm(g.getTrackFormat(it).language) } }.toSet()
+                val needHe = "he" !in textLangs
+                val needEn = "en" !in textLangs
+                if (needHe || needEn) fetchSubs(needHe, needEn)
+            }
+        })
+        load(fromStart = intent.getBooleanExtra("fromStart", false))
+        handler.post(saver)
+        view.requestFocus()
+    }
+
+    private val saver = object : Runnable {
+        override fun run() { if (player.isPlaying) saveProgress(); handler.postDelayed(this, 10_000) }
+    }
+
+    private fun mediaItem(url: String, subs: List<Pair<File, String>> = emptyList()): MediaItem {
+        val b = MediaItem.Builder().setUri(Uri.parse(url))
+        if (url.contains(".m3u8")) b.setMimeType(MimeTypes.APPLICATION_M3U8)
+        if (subs.isNotEmpty()) b.setSubtitleConfigurations(
+            subs.map { (f, lang) ->
+                MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(f))
+                    .setMimeType(if (f.name.endsWith(".vtt")) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP)
+                    .setLanguage(lang).setLabel(if (lang == "he") "עברית" else "English")
+                    .setSelectionFlags(if (lang == "he") C.SELECTION_FLAG_DEFAULT else 0).build()
+            },
+        )
+        return b.build()
+    }
+
+    private fun load(fromStart: Boolean = false, urlOverride: String? = null) {
+        val it = item
+        if (urlOverride == null) triedAlt = false
+        externalSubs = emptyList()
+        subsChecked = false
+        audioChecked = false
+        http.setDefaultRequestProperties(it.headers)
+        it.liveKey?.let { k -> Store.addRecentLive(k) }
+        player.setMediaItem(mediaItem(urlOverride ?: it.url))
+        val p = it.progressKey?.let { k -> Store.progress(k) }
+        if (!fromStart && p != null && p.pos > 30_000 && (p.dur <= 0 || p.pos < p.dur - 60_000)) player.seekTo(p.pos)
+        player.prepare()
+        player.playWhenReady = true
+        val n = if (it.live && PlayQueue.items.size > 1) "${PlayQueue.index + 1}  " else ""
+        showOsd(n + it.title)
+    }
+
+    private fun norm(l: String?) = l?.lowercase()?.let {
+        when { it.startsWith("iw") || it.startsWith("he") -> "he"; it == "eng" -> "en"; it == "rus" -> "ru"; else -> it.take(2) }
+    }
+
+    /**
+     * Audio: English by default (ExoPlayer then picks the best-quality English track), unless the
+     * title's original language is something else and that language is in the file.
+     */
+    private fun checkAudio(tracks: Tracks) {
+        if (audioChecked || item.live || tracks.isEmpty) return
+        val langs = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            .flatMap { g -> (0 until g.length).mapNotNull { norm(g.getTrackFormat(it).language) } }.toSet()
+        if (langs.isEmpty()) return
+        audioChecked = true
+        if (langs.size < 2) return
+        val q = item.subs ?: return
+        val key = item.progressKey
+        lifecycleScope.launch {
+            val orig = runCatching { Subs.originalLanguage(q) }.getOrNull() ?: return@launch
+            if (item.progressKey != key || orig == "en" || orig !in langs) return@launch
+            val codes = if (orig == "he") arrayOf("he", "iw") else arrayOf(orig)
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setPreferredAudioLanguages(*codes, "en").build()
+            showOsd("שמע בשפת המקור")
+        }
+    }
+
+    /** Adds missing Hebrew (Wizdom, else OpenSubtitles) and English (OpenSubtitles) subtitles. Hebrew stays the default. */
+    private fun fetchSubs(needHe: Boolean, needEn: Boolean) {
+        val q = item.subs ?: return
+        val key = item.progressKey
+        lifecycleScope.launch {
+            val found = ArrayList<Pair<File, String>>()
+            if (needHe) (runCatching { Subs.hebrew(q, cacheDir) }.getOrNull() ?: runCatching { Subs.openSubs(q, "heb", cacheDir) }.getOrNull())
+                ?.let { found += it to "he" }
+            if (needEn) runCatching { Subs.openSubs(q, "eng", cacheDir) }.getOrNull()?.let { found += it to "en" }
+            if (found.isEmpty() || item.progressKey != key) return@launch
+            val pos = player.currentPosition
+            subsChecked = true
+            externalSubs = found
+            player.setMediaItem(mediaItem(item.url, found), pos)
+            player.prepare()
+            showOsd(found.joinToString(" · ") { if (it.second == "he") "כתוביות עברית" else "English subtitles" } + " נטענו")
+        }
+    }
+
+    private var externalSubs: List<Pair<File, String>> = emptyList()
+    private var ccMode = 0 // 0 = Hebrew, 1 = English, 2 = off
+
+    /** CC key: Hebrew → English → off. */
+    private fun cycleSubs() {
+        ccMode = (ccMode + 1) % 3
+        val b = player.trackSelectionParameters.buildUpon()
+        when (ccMode) {
+            0 -> b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).setPreferredTextLanguages("he", "iw", "en")
+            1 -> b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).setPreferredTextLanguages("en", "he", "iw")
+            else -> b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+        }
+        player.trackSelectionParameters = b.build()
+        showOsd(when (ccMode) { 0 -> "כתוביות: עברית"; 1 -> "Subtitles: English"; else -> "כתוביות כבויות" })
+    }
+
+    private fun saveProgress(done: Boolean = false) {
+        val it = item
+        val key = it.progressKey ?: return
+        val dur = player.duration.takeIf { d -> d > 0 } ?: 0L
+        val pos = if (done) dur else player.currentPosition
+        if (pos <= 0 && !done) return
+        Store.saveProgress(key, pos, dur, it.vod, it.epId, it.title)
+    }
+
+    private fun showOsd(text: String) {
+        osd.text = text
+        osd.visibility = TextView.VISIBLE
+        handler.removeCallbacks(hideOsd)
+        handler.postDelayed(hideOsd, 3500)
+    }
+
+    private val hideOsd = Runnable { osd.visibility = TextView.GONE }
+
+    private fun showPanel() {
+        (panel.adapter as BaseAdapter).notifyDataSetChanged()
+        panel.visibility = View.VISIBLE
+        panel.requestFocus()
+        panel.setSelection(PlayQueue.index)
+        panel.post { panel.setSelection(PlayQueue.index); panel.requestFocus() }
+    }
+
+    private fun hidePanel() {
+        panel.visibility = View.GONE
+        view.requestFocus()
+    }
+
+    private fun zap(delta: Int) {
+        val n = PlayQueue.items.size
+        if (n < 2) return
+        PlayQueue.index = (PlayQueue.index + delta + n) % n
+        load()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val down = event.action == KeyEvent.ACTION_DOWN
+        if (item.live) return liveKey(event, down)
+        if (event.keyCode == KeyEvent.KEYCODE_CAPTIONS) { if (down) cycleSubs(); return true }
+        if (down && (event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP || event.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT)) {
+            if (item.live) zap(1) else if (PlayQueue.index < PlayQueue.items.size - 1) { saveProgress(); PlayQueue.index++; load(fromStart = true) }
+            return true
+        }
+        if (down && (event.keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN || event.keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS)) {
+            if (item.live) zap(-1) else if (PlayQueue.index > 0) { saveProgress(); PlayQueue.index--; load(fromStart = true) }
+            return true
+        }
+        if (down && !view.isControllerFullyVisible) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> { if (item.live) zap(-1) else view.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { if (item.live) zap(1) else view.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> { if (!item.live) player.seekBack(); view.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { if (!item.live) player.seekForward(); view.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { view.showController(); view.requestFocus(); return true }
+            }
+        }
+        if (down && event.keyCode == KeyEvent.KEYCODE_BACK && view.isControllerFullyVisible) {
+            view.hideController(); return true
+        }
+        return view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+    }
+
+    /** Live: up/down and CH+/- change channel, OK/left/right open the channel list, back closes it. */
+    private fun liveKey(event: KeyEvent, down: Boolean): Boolean {
+        if (panel.visibility == View.VISIBLE) {
+            if (event.keyCode == KeyEvent.KEYCODE_BACK) { if (down) hidePanel(); return true }
+            return super.dispatchKeyEvent(event)
+        }
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_MEDIA_NEXT -> { if (down) zap(1); return true }
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> { if (down) zap(-1); return true }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MENU -> { if (down) showPanel(); return true }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (::player.isInitialized) { saveProgress(); player.pause() }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
+        if (::player.isInitialized) player.release()
+    }
+}

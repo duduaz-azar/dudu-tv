@@ -1,0 +1,762 @@
+package vip.azar.dudutv
+
+import android.app.Application
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.Coil
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import kotlinx.coroutines.launch
+import androidx.lifecycle.lifecycleScope
+import org.json.JSONObject
+
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Store.init(this)
+        Net.init(this)
+        Updater.init(this)
+        val crashFile = java.io.File(filesDir, "crash.txt")
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            runCatching { crashFile.writeText(android.util.Log.getStackTraceString(e)) }
+            prev?.uncaughtException(t, e)
+        }
+        Coil.setImageLoader(ImageLoader.Builder(this).okHttpClient { Net.iptv }.crossfade(false).build())
+    }
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Look for a newer build on every start (logged to files/update.log).
+        lifecycleScope.launch { Updater.check(this@MainActivity) }
+        setContent {
+            val d = androidx.compose.ui.platform.LocalDensity.current
+            CompositionLocalProvider(
+                LocalLayoutDirection provides LayoutDirection.Rtl,
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 0.91f, d.fontScale),
+            ) {
+                Box(Modifier.fillMaxSize().background(Navy)) {
+                    DuduApp()
+                    val upd by Updater.status.collectAsState()
+                    upd?.let { msg ->
+                        LaunchedEffect(msg) { kotlinx.coroutines.delay(8000); if (Updater.status.value == msg) Updater.status.value = null }
+                        Text(
+                            msg, color = OnGold, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(20.dp)
+                                .background(Gold, RoundedCornerShape(10.dp)).padding(horizontal = 20.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+sealed interface Nav {
+    data class Details(val item: VodItem) : Nav
+    data object Settings : Nav
+    data class Folders(val accId: String, val kind: String) : Nav
+    data class Actor(val person: Person, val accId: String) : Nav
+}
+
+object UiState {
+    val stack = mutableStateListOf<Nav>()
+    var tab by mutableIntStateOf(0)
+    var catReady by mutableStateOf(false)
+    var searchReady by mutableStateOf(false)
+    val tabFocus = FocusRequester()
+    val catFocus = FocusRequester()
+    val searchFocus = FocusRequester()
+    fun open(n: Nav) { stack.add(n) }
+    fun back() { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
+}
+
+private val TABS = listOf("שידור חי", "סדרות", "סרטים", "המשך צפייה", "מועדפים", "טלגרם")
+
+@Composable
+fun DuduApp() {
+    val ctx = LocalContext.current
+    val crashFile = remember { java.io.File(ctx.filesDir, "crash.txt") }
+    var crash by remember { mutableStateOf(crashFile.takeIf { it.exists() }?.readText()) }
+    crash?.let { text ->
+        Column(Modifier.fillMaxSize().padding(48.dp)) {
+            Text("האפליקציה נסגרה בפעם הקודמת בגלל שגיאה", color = Yellow, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text("צלם את המסך ושלח למפתח", color = TextDim, fontSize = 18.sp, modifier = Modifier.padding(vertical = 8.dp))
+            TvButton("המשך") { crashFile.delete(); crash = null }
+            Spacer(Modifier.height(12.dp))
+            Text(text.lines().take(22).joinToString("\n"), color = TextMain, fontSize = 13.sp)
+        }
+        return
+    }
+    val top = UiState.stack.lastOrNull()
+    BackHandler(enabled = top != null) { UiState.back() }
+    when (top) {
+        null -> Home()
+        is Nav.Details -> DetailsScreen(top.item)
+        Nav.Settings -> SettingsScreen()
+        is Nav.Folders -> FoldersScreen(top.accId, top.kind)
+        is Nav.Actor -> ActorScreen(top.person, top.accId)
+    }
+}
+
+@Composable
+fun Home() {
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); runCatching { UiState.tabFocus.requestFocus() } }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().background(NavyDeep).padding(horizontal = 24.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("▶ ", color = Gold, fontSize = 20.sp)
+            Text("Dudu ", color = TextMain, fontSize = 20.sp)
+            Text("TV", color = Gold, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(28.dp))
+            LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(4.dp)) {
+                items(TABS.size) { i ->
+                    TvButton(
+                        TABS[i], selected = UiState.tab == i,
+                        modifier = Modifier
+                            .let { if (i == UiState.tab) it.focusRequester(UiState.tabFocus) else it }
+                            .focusProperties { down = if (UiState.catReady && i <= 2) UiState.catFocus else FocusRequester.Default }
+                            .onFocusChanged2 { if (it) UiState.tab = i },
+                    ) { UiState.tab = i }
+                }
+            }
+            TvButton("⚙ הגדרות") { UiState.open(Nav.Settings) }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (UiState.tab) {
+                0 -> LiveTab()
+                1 -> VodTab("series")
+                2 -> VodTab("movie")
+                3 -> ContinueTab()
+                4 -> FavoritesTab()
+                else -> TelegramTab()
+            }
+        }
+    }
+}
+
+private fun matches(name: String, q: String) = q.isBlank() || name.contains(q.trim(), ignoreCase = true)
+
+// ---------------------------------------------------------------- Browse layout
+/** Categories on the right; search + toolbar above the grid. D-pad: tabs ↓ categories ← search ↓ grid. */
+@Composable
+fun BrowseFrame(
+    entries: List<CatEntry>?, cat: String, onCat: (String) -> Unit,
+    query: String, onQuery: (String) -> Unit, placeholder: String,
+    toolbar: @Composable RowScope.() -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Row(Modifier.fillMaxSize()) {
+        if (entries != null) {
+            CategoryColumn(entries, cat, onCat, firstFocus = UiState.catFocus, leftTo = UiState.searchFocus)
+        }
+        Column(Modifier.weight(1f).fillMaxHeight()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                SearchBox(query, onQuery, placeholder, Modifier.width(340.dp))
+                Spacer(Modifier.width(10.dp))
+                toolbar()
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Live
+@Composable
+fun LiveTab() {
+    val ctx = LocalContext.current
+    val accounts by Store.accounts.collectAsState()
+    val favs by Store.favorites.collectAsState()
+    val recent by Store.recentLive.collectAsState()
+    var accId by remember { mutableStateOf(Store.selectedLive.ifBlank { (accounts.firstOrNull { it.isXtream } ?: Account.FREE_IL).id }) }
+    val acc = accounts.firstOrNull { it.id == accId } ?: accounts.first()
+    var reload by remember { mutableIntStateOf(0) }
+    var data by remember(acc.id) { mutableStateOf<Pair<List<Category>, List<LiveCh>>?>(null) }
+    var error by remember(acc.id) { mutableStateOf<String?>(null) }
+    var cat by remember(acc.id) { mutableStateOf("*") }
+    var query by remember { mutableStateOf("") }
+
+    val fv by Store.foldersVersion.collectAsState()
+    LaunchedEffect(acc.id, reload, fv) {
+        error = null
+        runCatching { liveOf(acc, force = reload > 0) }.onSuccess { data = it }.onFailure { error = it.message ?: "שגיאה" }
+    }
+
+    val d = data
+    val entries = remember(d, favs, query, recent) {
+        d?.let { (cats, chans) ->
+            val counts = chans.groupingBy { it.cat }.eachCount()
+            val ordered = cats.sortedBy { if (it.name.trim().startsWith("il", ignoreCase = true)) 0 else 1 }
+            listOf(
+                CatEntry("*", "כל הערוצים", chans.size),
+                CatEntry("recent", "🕘 נצפו לאחרונה", chans.count { it.key in recent }),
+                CatEntry("fav", "★ מועדפים", chans.count { favs.containsKey(it.key) }),
+            ) + ordered.map { CatEntry(it.id, it.name, counts[it.id] ?: 0) }.filter { it.count > 0 && matches(it.name, query) }
+        }
+    }
+    BrowseFrame(entries, cat, { cat = it }, query, { query = it }, "חיפוש ערוץ או תיקייה", toolbar = {
+        TvButton("בחירת תיקיות") { UiState.open(Nav.Folders(acc.id, "live")) }
+        Spacer(Modifier.width(8.dp))
+        TvButton("רענן") { data = null; reload++ }
+        Spacer(Modifier.width(8.dp))
+        AccountChips(accounts, acc.id) { accId = it.id; Store.selectedLive = it.id }
+    }) {
+        when {
+            error != null && d == null -> Message("לא הצלחתי לטעון ערוצים", error, "נסה שוב" to { reload++ })
+            d == null -> Message("טוען ערוצים…")
+            d.first.isEmpty() -> Message("לא נבחרו תיקיות", "בחר אילו תיקיות להוריד", "בחירת תיקיות" to { UiState.open(Nav.Folders(acc.id, "live")) })
+            else -> {
+                val (cats, chans) = d
+                val catNames = remember(cats) { cats.associate { it.id to it.name } }
+                val shown = remember(d, cat, query, favs, recent) {
+                    if (cat == "recent") {
+                        val byKey = chans.associateBy { it.key }
+                        recent.mapNotNull { byKey[it] }.filter { matches(it.name, query) }
+                    } else chans.filter { c ->
+                        (cat == "*" || (cat == "fav" && favs.containsKey(c.key)) || c.cat == cat) &&
+                            (matches(c.name, query) || matches(catNames[c.cat].orEmpty(), query))
+                    }
+                }
+                if (shown.isEmpty()) Message(if (cat == "fav") "אין ערוצים במועדפים" else "לא נמצאו ערוצים", if (cat == "fav") "לחיצה ארוכה על ערוץ מוסיפה אותו למועדפים" else null)
+                else LazyVerticalGrid(
+                    GridCells.Adaptive(124.dp), Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    items(shown, key = { it.key }) { ch ->
+                        ChannelTile(
+                            ch, favs.containsKey(ch.key),
+                            onClick = {
+                                val list = shown.map { PlayItem(it.url, it.name, it.headers, it.altUrl, live = true, liveKey = it.key) }
+                                PlayQueue.play(ctx, list, shown.indexOf(ch))
+                            },
+                            onLongClick = { Store.toggleFav(ch.key, JSONObject().put("name", ch.name)) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Movies / series
+@Composable
+fun VodTab(kind: String) {
+    val accounts by Store.accounts.collectAsState()
+    val favs by Store.favorites.collectAsState()
+    val pv by Store.progressVersion.collectAsState()
+    val xt = accounts.filter { it.isXtream }
+    if (xt.isEmpty()) {
+        Message(
+            "כדי לראות ${if (kind == "movie") "סרטים" else "סדרות"} צריך חשבון Xtream",
+            "מוסיפים אותו מהטלפון במסך ההגדרות", "פתח הגדרות" to { UiState.open(Nav.Settings) },
+        ); return
+    }
+    var accId by remember { mutableStateOf(Store.selectedVod.ifBlank { xt.first().id }) }
+    val acc = xt.firstOrNull { it.id == accId } ?: xt.first()
+    var reload by remember { mutableIntStateOf(0) }
+    var data by remember(acc.id, kind) { mutableStateOf<Pair<List<Category>, List<VodItem>>?>(null) }
+    var error by remember(acc.id, kind) { mutableStateOf<String?>(null) }
+    var cat by remember(acc.id, kind) { mutableStateOf("*") }
+    var query by remember(kind) { mutableStateOf("") }
+
+    val fv by Store.foldersVersion.collectAsState()
+    LaunchedEffect(acc.id, kind, reload, fv) {
+        error = null
+        runCatching { Xtream.vod(acc, kind, force = reload > 0) }.onSuccess { data = it }.onFailure { error = it.message ?: "שגיאה" }
+    }
+
+    val d = data
+    val recentKeys = remember(pv, kind) { Store.recentVod(kind) }
+    val entries = remember(d, favs, query, recentKeys) {
+        d?.let { (cats, items) ->
+            val counts = items.groupingBy { it.cat }.eachCount()
+            listOf(
+                CatEntry("*", "נוספו לאחרונה", items.size),
+                CatEntry("recent", "🕘 נצפו לאחרונה", recentKeys.size),
+                CatEntry("fav", "★ מועדפים", items.count { favs.containsKey(it.key) }),
+            ) + cats.map { CatEntry(it.id, it.name, counts[it.id] ?: 0) }.filter { it.count > 0 && matches(it.name, query) }
+        }
+    }
+    BrowseFrame(
+        entries, cat, { cat = it }, query, { query = it },
+        if (kind == "movie") "חיפוש סרט או תיקייה" else "חיפוש סדרה או תיקייה",
+        toolbar = {
+            TvButton("בחירת תיקיות") { UiState.open(Nav.Folders(acc.id, kind)) }
+            Spacer(Modifier.width(8.dp))
+            TvButton("רענן") { data = null; reload++ }
+            Spacer(Modifier.width(8.dp))
+            AccountChips(xt, acc.id) { accId = it.id; Store.selectedVod = it.id }
+        },
+    ) {
+        when {
+            error != null && d == null -> Message("לא הצלחתי לטעון את הקטלוג", error, "נסה שוב" to { reload++ })
+            d == null -> Message("טוען קטלוג…")
+            d.first.isEmpty() -> Message("לא נבחרו תיקיות", "בחר אילו תיקיות להוריד", "בחירת תיקיות" to { UiState.open(Nav.Folders(acc.id, kind)) })
+            else -> {
+                val (cats, items) = d
+                val catNames = remember(cats) { cats.associate { it.id to it.name } }
+                val shown = remember(d, cat, query, favs, recentKeys) {
+                    if (cat == "recent") {
+                        val byKey = items.associateBy { it.key }
+                        return@remember recentKeys.mapNotNull { byKey[it] }.filter { matches(it.name, query) }
+                    }
+                    items.asSequence()
+                        .filter { (cat == "*" || (cat == "fav" && favs.containsKey(it.key)) || it.cat == cat) && (matches(it.name, query) || matches(catNames[it.cat].orEmpty(), query)) }
+                        .let { s -> if (cat == "*") s.sortedByDescending { it.added } else s }
+                        .toList()
+                }
+                if (shown.isEmpty()) Message(
+                    if (cat == "fav") "אין עדיין מועדפים" else "לא נמצאו תוצאות",
+                    if (cat == "fav") "לחיצה ארוכה על פוסטר מוסיפה אותו למועדפים" else null,
+                )
+                else LazyVerticalGrid(
+                    GridCells.Adaptive(96.dp), Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    items(shown, key = { it.key }) { item ->
+                        val prog = remember(item.key, pv) { movieFraction(item) }
+                        PosterCard(item, prog, favs.containsKey(item.key), onLongClick = { Store.toggleFav(item.key, item.toJson()) }) {
+                            UiState.open(Nav.Details(item))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun movieFraction(item: VodItem): Float? =
+    if (item.kind != "movie") null
+    else Store.progress(item.key)?.takeIf { it.dur > 0 && it.pos > 30_000 }?.let { it.pos.toFloat() / it.dur }
+
+private fun fmtTime(ms: Long): String {
+    val s = ms / 1000
+    return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+}
+
+// ---------------------------------------------------------------- Details
+@Composable
+fun DetailsScreen(item: VodItem) {
+    val ctx = LocalContext.current
+    val acc = Store.account(item.acc) ?: run { Message("החשבון של הפריט הזה נמחק"); return }
+    val favs by Store.favorites.collectAsState()
+    val pv by Store.progressVersion.collectAsState()
+    var d by remember(item.key) { mutableStateOf<Details?>(null) }
+    var error by remember(item.key) { mutableStateOf<String?>(null) }
+    var season by remember(item.key) { mutableStateOf<Int?>(null) }
+    val playFocus = remember { FocusRequester() }
+    val isSeries = item.kind == "series"
+
+    LaunchedEffect(item.key) {
+        runCatching { if (isSeries) Xtream.seriesInfo(acc, item.id) else Xtream.movieInfo(acc, item.id) }
+            .onSuccess { d = it }.onFailure { error = it.message ?: "שגיאה" }
+    }
+
+    val info = d
+    val allEps = remember(info) { info?.seasons?.values?.flatten().orEmpty() }
+    val lastEp = remember(info, pv) {
+        allEps.mapNotNull { e -> Store.progress("e:${acc.id}:${e.id}")?.let { e to it } }.maxByOrNull { it.second.ts }
+    }
+    LaunchedEffect(info) {
+        if (info != null && season == null) season = lastEp?.first?.season ?: info.seasons.keys.firstOrNull()
+        if (info != null) runCatching { playFocus.requestFocus() }
+    }
+
+    fun subsQuery(ep: Episode? = null) = Subs.Query(
+        item.kind, item.name, info?.year?.ifBlank { item.year } ?: item.year, info?.imdb, info?.tmdb, info?.oname ?: item.name,
+        ep?.season ?: 0, ep?.num ?: 0,
+    )
+
+    fun playMovie(fromStart: Boolean) {
+        val ext = info?.ext ?: item.ext
+        PlayQueue.play(
+            ctx, listOf(PlayItem(Xtream.movieUrl(acc, item.id, ext), item.name, progressKey = item.key, vod = item, subs = subsQuery())),
+            0, fromStart,
+        )
+    }
+
+    fun playEpisode(ep: Episode, fromStart: Boolean = false) {
+        val list = allEps.map { e ->
+            PlayItem(
+                Xtream.episodeUrl(acc, e.id, e.ext), "${item.name} · עונה ${e.season} פרק ${e.num}",
+                progressKey = "e:${acc.id}:${e.id}", vod = item, epId = e.id, subs = subsQuery(e),
+            )
+        }
+        PlayQueue.play(ctx, list, allEps.indexOf(ep), fromStart)
+    }
+
+    Box(Modifier.fillMaxSize().background(NavyDeep)) {
+        val backdrop = info?.backdrop?.ifBlank { null } ?: info?.poster?.ifBlank { null } ?: item.poster
+        if (backdrop.isNotBlank()) AsyncImage(
+            backdrop, null, Modifier.fillMaxWidth().height(340.dp).alpha(0.3f), contentScale = ContentScale.Crop,
+        )
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 40.dp, end = 40.dp, top = 24.dp, bottom = 32.dp)) {
+            item {
+                Row {
+                    Box(Modifier.width(170.dp).aspectRatio(2f / 3f).background(NavyLight, RoundedCornerShape(12.dp))) {
+                        val poster = info?.poster?.ifBlank { null } ?: item.poster
+                        if (poster.isNotBlank()) AsyncImage(poster, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    }
+                    Spacer(Modifier.width(24.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(item.name, color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            val year = info?.year?.ifBlank { null } ?: item.year
+                            if (year.isNotBlank()) Text(year, color = TextDim, fontSize = 17.sp)
+                            info?.genre?.takeIf { it.isNotBlank() }?.let { Text(it, color = TextDim, fontSize = 17.sp, maxLines = 1) }
+                            info?.duration?.takeIf { it > 0 }?.let { Text("${it / 60} דק׳", color = TextDim, fontSize = 17.sp) }
+                            val r = info?.rating?.takeIf { it > 0 } ?: item.rating
+                            if (r > 0) Text("★ %.1f".format(r), color = Gold, fontSize = 17.sp)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        when {
+                            error != null -> Text("לא הצלחתי לטעון פרטים: $error", color = Yellow, fontSize = 17.sp)
+                            info == null -> Text("טוען…", color = TextDim, fontSize = 17.sp)
+                            else -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (!isSeries) {
+                                    val p = Store.progress(item.key)?.takeIf { it.pos > 30_000 && (it.dur <= 0 || it.pos < it.dur - 60_000) }
+                                    if (p != null) {
+                                        TvButton("▶ המשך מ-${fmtTime(p.pos)}", Modifier.focusRequester(playFocus)) { playMovie(false) }
+                                        TvButton("מההתחלה") { playMovie(true) }
+                                    } else TvButton("▶ נגן", Modifier.focusRequester(playFocus)) { playMovie(true) }
+                                } else {
+                                    val le = lastEp
+                                    if (le != null) TvButton("▶ המשך: עונה ${le.first.season} פרק ${le.first.num}", Modifier.focusRequester(playFocus)) { playEpisode(le.first) }
+                                    else allEps.firstOrNull()?.let { TvButton("▶ נגן מהפרק הראשון", Modifier.focusRequester(playFocus)) { playEpisode(it, true) } }
+                                }
+                                val fav = favs.containsKey(item.key)
+                                TvButton(if (fav) "★ במועדפים" else "☆ הוסף למועדפים") { Store.toggleFav(item.key, item.toJson()) }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        info?.plot?.takeIf { it.isNotBlank() }?.let { Text(it, color = Color(0xFFD4DCEB), fontSize = 15.sp, lineHeight = 22.sp, maxLines = 5, overflow = TextOverflow.Ellipsis) }
+                        Spacer(Modifier.height(6.dp))
+                        info?.director?.takeIf { it.isNotBlank() }?.let { Text("במאי: $it", color = TextDim, fontSize = 13.sp, maxLines = 1) }
+                    }
+                }
+            }
+            if (info != null) {
+                item { CastRow(info.cast, acc.id, subsQuery()) }
+            }
+            if (isSeries && info != null) {
+                item {
+                    Spacer(Modifier.height(24.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(4.dp)) {
+                        items(info.seasons.keys.toList()) { s -> TvButton("עונה $s", selected = s == season) { season = s } }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
+                val eps = season?.let { info.seasons[it] } ?: info.seasons.values.firstOrNull().orEmpty()
+                items(eps, key = { it.id }) { ep -> EpisodeRow(acc, ep, pv) { playEpisode(ep) } }
+            }
+        }
+    }
+}
+
+@Composable
+fun EpisodeRow(acc: Account, ep: Episode, pv: Int, onClick: () -> Unit) {
+    val p = remember(ep.id, pv) { Store.progress("e:${acc.id}:${ep.id}") }
+    TvCard(onClick = onClick, modifier = Modifier.fillMaxWidth(0.8f).padding(vertical = 4.dp), scale = 1.02f) {
+        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(176.dp).aspectRatio(16f / 9f).background(NavyLight, RoundedCornerShape(8.dp))) {
+                if (ep.image.isNotBlank()) AsyncImage(ep.image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                if (p != null && p.dur > 0) ProgressBar(p.pos.toFloat() / p.dur, Modifier.align(Alignment.BottomCenter))
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "פרק ${ep.num}" + (ep.title.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                    color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                if (ep.plot.isNotBlank()) Text(ep.plot, color = TextDim, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (ep.duration > 0) Text("${ep.duration / 60} דק׳", color = TextDim, fontSize = 13.sp)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Cast + actor pages
+@Composable
+fun CastRow(cast: String, accId: String, q: Subs.Query) {
+    var people by remember(cast) { mutableStateOf<List<Person>?>(null) }
+    LaunchedEffect(cast) { people = runCatching { People.castFor(q, cast) }.getOrElse { People.names(cast).map { Person(it, null, null) } } }
+    val list = people ?: return
+    if (list.isEmpty()) return
+    val rowState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(list) { rowState.scrollToItem(0) }
+    Column(Modifier.padding(top = 14.dp)) {
+        Text("שחקנים", color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        LazyRow(state = rowState, horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(4.dp)) {
+            items(list, key = { it.name }) { p -> PersonCard(p) { UiState.open(Nav.Actor(p, accId)) } }
+        }
+    }
+}
+
+@Composable
+fun PersonCard(p: Person, onClick: () -> Unit) {
+    TvCard(onClick = onClick, modifier = Modifier.width(104.dp)) {
+        Column {
+            Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).background(NavyLight), contentAlignment = Alignment.Center) {
+                Text(p.name.split(' ').mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString(""), color = Color(0xFF4B5F82), fontSize = 22.sp)
+                if (p.image != null) AsyncImage(p.image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            }
+            Text(
+                p.name, color = TextMain, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp).height(31.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun ActorScreen(person: Person, accId: String) {
+    val favs by Store.favorites.collectAsState()
+    var p by remember { mutableStateOf(person) }
+    var available by remember { mutableStateOf<List<VodItem>?>(null) }
+    var others by remember { mutableStateOf<List<Work>>(emptyList()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(person) {
+        runCatching {
+            if (p.qid == null) p = People.resolve(listOf(person.name)).first()
+            val qid = p.qid ?: throw IllegalStateException("לא נמצא מידע על ${person.name}")
+            val works = People.works(qid)
+            val acc = Store.account(accId)?.takeIf { it.isXtream } ?: Store.accounts.value.firstOrNull { it.isXtream }
+            val catalog = if (acc == null) emptyList() else
+                runCatching { Xtream.vod(acc, "movie").second }.getOrDefault(emptyList()) + runCatching { Xtream.vod(acc, "series").second }.getOrDefault(emptyList())
+            val (found, missing) = People.match(works, catalog)
+            available = found; others = missing
+        }.onFailure { error = it.message ?: "שגיאה"; available = emptyList() }
+    }
+    LazyVerticalGrid(
+        GridCells.Adaptive(96.dp), Modifier.fillMaxSize().background(NavyDeep),
+        contentPadding = PaddingValues(start = 40.dp, end = 40.dp, top = 32.dp, bottom = 32.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 12.dp)) {
+                Box(Modifier.width(170.dp).aspectRatio(3f / 4f).background(NavyLight, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                    p.image?.let { AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                }
+                Spacer(Modifier.width(28.dp))
+                Column {
+                    Text(p.name, color = TextMain, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                    val a = available
+                    Text(
+                        when { error != null -> error!!; a == null -> "מחפש סרטים וסדרות…"; else -> "${a.size} זמינים אצלך · ${others.size} נוספים" },
+                        color = TextDim, fontSize = 17.sp, modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
+        }
+        val a = available.orEmpty()
+        if (a.isNotEmpty()) {
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                Text("זמין לצפייה", color = Yellow, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            }
+            items(a, key = { it.key }) { item ->
+                PosterCard(item, null, favs.containsKey(item.key)) { UiState.open(Nav.Details(item)) }
+            }
+        }
+        if (others.isNotEmpty()) {
+            item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.padding(top = 18.dp)) {
+                    Text("עוד הופעות (לא בתיקיות שבחרת)", color = TextDim, fontSize = 18.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        others.take(60).joinToString("  ·  ") { w -> w.title + (if (w.year.isNotEmpty()) " (${w.year})" else "") + (if (w.series) " · סדרה" else "") },
+                        color = TextDim, fontSize = 14.sp, lineHeight = 22.sp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Continue / favorites
+@Composable
+private fun PosterGrid(items: List<VodItem>, progress: (VodItem) -> Float?) {
+    val favs by Store.favorites.collectAsState()
+    LazyVerticalGrid(
+        GridCells.Adaptive(96.dp), Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        items(items, key = { it.key }) { item ->
+            PosterCard(item, progress(item), favs.containsKey(item.key), onLongClick = { Store.toggleFav(item.key, item.toJson()) }) {
+                UiState.open(Nav.Details(item))
+            }
+        }
+    }
+}
+
+@Composable
+fun ContinueTab() {
+    val pv by Store.progressVersion.collectAsState()
+    val list = remember(pv) { Store.continueWatching() }
+    if (list.isEmpty()) { Message("אין עדיין מה להמשיך", "סרטים ופרקים שהתחלת לראות יופיעו כאן"); return }
+    val byKey = list.associate { it.first.key to it.second }
+    PosterGrid(list.map { it.first }) { i -> byKey[i.key]?.takeIf { it.dur > 0 }?.let { it.pos.toFloat() / it.dur } }
+}
+
+@Composable
+fun FavoritesTab() {
+    val favs by Store.favorites.collectAsState()
+    val items = remember(favs) {
+        favs.filterKeys { it.startsWith("m:") || it.startsWith("s:") }.values.mapNotNull { runCatching { VodItem.from(it) }.getOrNull() }
+    }
+    if (items.isEmpty()) { Message("אין עדיין מועדפים", "בעמוד של סרט או סדרה: הוסף למועדפים. ערוצים: לחיצה ארוכה בשידור חי"); return }
+    PosterGrid(items) { movieFraction(it) }
+}
+
+// ---------------------------------------------------------------- Folder picker
+@Composable
+fun FoldersScreen(accId: String, kind: String) {
+    val acc = Store.account(accId) ?: run { Message("החשבון נמחק"); return }
+    var all by remember { mutableStateOf<List<Category>?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var sel by remember { mutableStateOf(setOf<String>()) }
+    var query by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        runCatching { categoriesOf(acc, kind) }
+            .onSuccess { cats -> all = cats.sortedBy { if (Folders.isIsraeli(it.name)) 0 else 1 }; sel = Folders.selected(acc, kind, cats) }
+            .onFailure { error = it.message ?: "שגיאה" }
+    }
+    val title = when (kind) { "live" -> "שידור חי"; "movie" -> "סרטים"; else -> "סדרות" }
+    Column(Modifier.fillMaxSize().background(Navy).padding(horizontal = 36.dp, vertical = 24.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("בחירת תיקיות · $title", color = Yellow, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(16.dp))
+            Text("${acc.name} · ${sel.size} נבחרו", color = TextDim, fontSize = 16.sp)
+        }
+        Text("רק התיקיות המסומנות יורדות לטלוויזיה. שאר התוכן לא נטען בכלל.", color = TextDim, fontSize = 15.sp, modifier = Modifier.padding(vertical = 6.dp))
+        val cats = all
+        when {
+            error != null -> Message("לא הצלחתי לטעון את רשימת התיקיות", error)
+            cats == null -> Message("טוען תיקיות…")
+            else -> {
+                val shown = remember(cats, query) { cats.filter { matches(it.name, query) } }
+                Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SearchBox(query, { query = it }, "חיפוש תיקייה", Modifier.width(300.dp))
+                    TvButton("ישראליות בלבד") { sel = cats.filter { Folders.isIsraeli(it.name) }.map { it.id }.toSet() }
+                    TvButton("סמן את המוצגות") { sel = sel + shown.map { it.id } }
+                    TvButton("נקה את המוצגות") { sel = sel - shown.map { it.id }.toSet() }
+                    TvButton("✓ שמור", selected = true) {
+                        Store.setFolders(acc.id, kind, sel); Xtream.clearMem(); UiState.back()
+                    }
+                }
+                LazyVerticalGrid(
+                    GridCells.Adaptive(220.dp), Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(shown, key = { it.id }) { c ->
+                        val on = c.id in sel
+                        TvCard(onClick = { sel = if (on) sel - c.id else sel + c.id }, selected = on, modifier = Modifier.fillMaxWidth(), radius = 8.dp, scale = 1.03f) {
+                            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (on) "☑" else "☐", color = if (on) Gold else TextDim, fontSize = 18.sp)
+                                Spacer(Modifier.width(8.dp))
+                                Text(c.name, color = if (on) TextMain else TextDim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Settings
+@Composable
+fun SettingsScreen() {
+    val accounts by Store.accounts.collectAsState()
+    val tg by Store.tgKeys.collectAsState()
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    var status by remember { mutableStateOf<String?>(null) }
+    var logLines by remember { mutableStateOf(Updater.readLog()) }
+    Row(Modifier.fillMaxSize().background(Navy).padding(48.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text("הגדרות", color = Yellow, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(16.dp))
+            Text("חשבונות", color = TextMain, fontSize = 22.sp)
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(4.dp)) {
+                items(accounts, key = { it.id }) { a ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TvCard(onClick = {
+                            if (a.isXtream) scope.launch {
+                                status = "בודק את ${a.name}…"
+                                status = runCatching { "${a.name}: " + Xtream.check(a) }.getOrElse { "${a.name}: ${it.message}" }
+                            }
+                        }, modifier = Modifier.weight(1f), scale = 1.02f) {
+                            Column(Modifier.padding(14.dp)) {
+                                Text(a.name, color = TextMain, fontSize = 19.sp)
+                                Text(
+                                    when { a.id == Account.FREE_IL.id -> "מובנה · ערוצים ישראליים חופשיים"; a.isXtream -> "Xtream · ${a.user} · לחץ לבדיקה"; else -> "M3U" },
+                                    color = TextDim, fontSize = 14.sp,
+                                )
+                            }
+                        }
+                        if (a.id != Account.FREE_IL.id) { Spacer(Modifier.width(8.dp)); TvButton("מחק") { Store.removeAccount(a.id) } }
+                    }
+                }
+            }
+            status?.let { Text(it, color = Yellow, fontSize = 16.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvButton("רענן קטלוגים") { Net.clearCache(); Xtream.clearMem(); M3u.clearMem(); status = "המטמון נוקה. הקטלוגים ייטענו מחדש" }
+                if (tg != null) TvButton("מחק מפתחות טלגרם") { Tg.logOut(); Store.clearTgKeys(); status = "טלגרם נותק" }
+                TvButton("בדוק עדכון") { scope.launch { Updater.check(ctx, manual = true); logLines = Updater.readLog() } }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("יומן עדכונים · גרסה ${BuildConfig.VERSION_NAME}", color = TextMain, fontSize = 17.sp)
+            LazyColumn(Modifier.height(150.dp).fillMaxWidth().background(NavyDeep, RoundedCornerShape(8.dp)).padding(8.dp)) {
+                items(logLines.take(100)) { l -> Text(l, color = TextDim, fontSize = 12.sp) }
+            }
+        }
+        Spacer(Modifier.width(48.dp))
+        Column(Modifier.width(420.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("הוספת חשבונות מהטלפון", color = TextMain, fontSize = 22.sp)
+            Text("סרוק עם טלפון שמחובר לאותה רשת", color = TextDim, fontSize = 16.sp, modifier = Modifier.padding(top = 6.dp, bottom = 14.dp))
+            PhoneSetupQr(size = 300)
+            Spacer(Modifier.height(12.dp))
+            Text("בדף אפשר להוסיף חשבון Xtream, רשימת M3U ומפתחות טלגרם.", color = TextDim, fontSize = 15.sp)
+            Text("טלגרם: ${if (tg != null) "מוגדר" else "לא מוגדר"}", color = TextDim, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+        }
+    }
+}

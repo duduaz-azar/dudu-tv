@@ -1,0 +1,170 @@
+package vip.azar.dudutv
+
+import android.content.Context
+import android.os.Build
+import android.util.Log
+import dev.g000sha256.tdl.TdlClient
+import dev.g000sha256.tdl.TdlResult
+import dev.g000sha256.tdl.dto.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+data class ChatItem(val id: Long, val title: String)
+
+/** Single TDLib client for the whole app. */
+object Tg {
+    private const val TAG = "Tg"
+    val client: TdlClient = TdlClient.create()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val _auth = MutableStateFlow<AuthorizationState?>(null)
+    val auth: StateFlow<AuthorizationState?> = _auth
+
+    private val _files = MutableSharedFlow<File>(extraBufferCapacity = 256)
+    val files: SharedFlow<File> = _files
+
+    val lastError = MutableStateFlow<String?>(null)
+
+    /** Telegram chat folders: id -> name. Filled from UpdateChatFolders. */
+    val folders = MutableStateFlow<Map<Int, String>>(emptyMap())
+
+    /** Only chats inside this Telegram folder are shown. */
+    const val FOLDER_NAME = "טלגרם לייב"
+
+    private var started = false
+    private lateinit var appCtx: Context
+    val needsKeys = MutableStateFlow(false)
+
+    /** Called after the user saved API keys (on the TV or from the phone page). */
+    fun keysChanged() {
+        if (!started) return
+        needsKeys.value = Store.tgKeys.value == null
+        lastError.value = null
+        scope.launch { auth.value?.let { onAuth(appCtx, it) } }
+    }
+
+    fun <T> TdlResult<T>.ok(): T? = when (this) {
+        is TdlResult.Success -> result
+        is TdlResult.Failure -> {
+            Log.w(TAG, "TDLib error $code: $message")
+            lastError.value = "$code: $message"
+            null
+        }
+    }
+
+    fun start(ctx: Context) {
+        if (started) return
+        started = true
+        val app = ctx.applicationContext
+        appCtx = app
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            client.authorizationStateUpdates.collect { u ->
+                _auth.value = u.authorizationState
+                onAuth(app, u.authorizationState)
+            }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            client.allUpdates.collect { u ->
+                when (u) {
+                    is UpdateFile -> _files.tryEmit(u.file)
+                    is UpdateChatFolders -> folders.value =
+                        u.chatFolders.filterNotNull().associate { it.id to it.name.text.text.trim() }
+                    else -> Unit
+                }
+            }
+        }
+        scope.launch { client.getAuthorizationState().ok()?.let { _auth.value = it } }
+    }
+
+    private suspend fun onAuth(ctx: Context, state: AuthorizationState) {
+        when (state) {
+            is AuthorizationStateWaitTdlibParameters -> {
+                val (apiId, apiHash) = Store.tgKeys.value ?: run { needsKeys.value = true; return }
+                val dir = ctx.filesDir.absolutePath
+                client.setTdlibParameters(
+                    useTestDc = false,
+                    databaseDirectory = "$dir/tdlib",
+                    filesDirectory = "$dir/tdfiles",
+                    databaseEncryptionKey = ByteArray(0),
+                    useFileDatabase = true,
+                    useChatInfoDatabase = true,
+                    useMessageDatabase = true,
+                    useSecretChats = false,
+                    apiId = apiId,
+                    apiHash = apiHash,
+                    systemLanguageCode = "he",
+                    deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
+                    systemVersion = "Android ${Build.VERSION.RELEASE}",
+                    applicationVersion = BuildConfig.VERSION_NAME,
+                ).ok()
+            }
+            // On a TV, log in by scanning a QR code with the phone instead of typing a number.
+            is AuthorizationStateWaitPhoneNumber -> {
+                if (client.requestQrCodeAuthentication(otherUserIds = LongArray(0)).ok() == null &&
+                    lastError.value?.contains("API_ID") == true
+                ) {
+                    Store.clearTgKeys() // wrong keys: ask again after restart
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    fun sendPassword(password: String) = scope.launch {
+        client.checkAuthenticationPassword(password = password).ok()
+    }
+
+    fun logOut() { if (started) scope.launch { client.logOut().ok() } }
+
+    /** Returns (chats, folderFound). Waits briefly for the folder list to arrive after login. */
+    suspend fun chats(limit: Int = 300): Pair<List<ChatItem>, Boolean> {
+        val all = withTimeoutOrNull(8000) { folders.first { it.isNotEmpty() } } ?: folders.value
+        val folderId = all.entries.firstOrNull { it.value == FOLDER_NAME }?.key
+        val list: ChatList = if (folderId != null) ChatListFolder(chatFolderId = folderId) else ChatListMain()
+        client.loadChats(chatList = list, limit = limit) // 404 once everything is loaded; fine
+        val ids = client.getChats(chatList = list, limit = limit).ok()?.chatIds ?: return emptyList<ChatItem>() to (folderId != null)
+        val out = ArrayList<ChatItem>()
+        for (id in ids) {
+            val chat = client.getChat(chatId = id).ok() ?: continue
+            out += ChatItem(chat.id, chat.title)
+        }
+        return out to (folderId != null)
+    }
+
+    /** Newest first. Pass fromMessageId = id of the oldest loaded message to page back. */
+    suspend fun history(chatId: Long, fromMessageId: Long = 0, want: Int = 50): List<Message> {
+        val out = ArrayList<Message>()
+        var from = fromMessageId
+        repeat(6) {
+            val r = client.getChatHistory(
+                chatId = chatId,
+                fromMessageId = from,
+                offset = 0,
+                limit = want - out.size,
+                onlyLocal = false,
+            ).ok() ?: return out
+            val msgs = r.messages.filterNotNull().filter { m -> m.id != from }
+            if (msgs.isEmpty()) return out
+            out += msgs
+            from = msgs.last().id
+            if (out.size >= want) return out
+        }
+        return out
+    }
+
+    suspend fun download(fileId: Int): File? =
+        client.downloadFile(fileId = fileId, priority = 32, offset = 0, limit = 0, synchronous = false).ok()
+
+    fun cancelDownload(fileId: Int) = scope.launch {
+        client.cancelDownloadFile(fileId = fileId, onlyIfPending = false)
+    }
+}
