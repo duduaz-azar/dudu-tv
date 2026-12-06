@@ -746,7 +746,11 @@ fun SettingsScreen() {
             Spacer(Modifier.height(10.dp))
             Text("יומן עדכונים · גרסה ${BuildConfig.VERSION_NAME}", color = TextMain, fontSize = 17.sp)
             LazyColumn(Modifier.height(150.dp).fillMaxWidth().background(NavyDeep, RoundedCornerShape(8.dp)).padding(8.dp)) {
-                items(logLines.take(100)) { l -> Text(l, color = TextDim, fontSize = 12.sp) }
+                items(logLines.take(100)) { l ->
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(l, color = TextDim, fontSize = 12.sp, modifier = Modifier.fillMaxWidth())
+                    }
+                }
             }
         }
         Spacer(Modifier.width(48.dp))
