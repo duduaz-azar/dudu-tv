@@ -124,11 +124,16 @@ object Profile {
         ed.commit()
     }
 
+    private var lastBody = ""
+
     private suspend fun http(method: String, id: String, body: JSONObject? = null): Pair<Int, JSONObject?> = withContext(Dispatchers.IO) {
         val b = Request.Builder().url(API + id).header("Cache-Control", "no-cache")
         if (body != null) b.method(method, body.toString().toRequestBody("application/json".toMediaType()))
         Net.strict.newCall(b.build()).execute().use { r ->
-            r.code to runCatching { JSONObject(r.body!!.string()) }.getOrNull()
+            val text = r.body?.string().orEmpty()
+            lastBody = text.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim().take(120)
+            if (r.code >= 400) Log.w(TAG, "$method $id → ${r.code}: $lastBody")
+            r.code to runCatching { JSONObject(text) }.getOrNull()
         }
     }
 
@@ -149,8 +154,8 @@ object Profile {
         val pin = own.getString("pin", null) ?: return
         val k = own.getString("key", null) ?: return
         val payload = JSONObject().put("v", 1).put("key", k).put("prefs", snapshot()).toString()
-        val (st, _) = http("PUT", id, JSONObject().put("key", k).put("blob", encrypt(payload, pin, id)))
-        if (st !in 200..201) throw java.io.IOException("שרת החזיר $st")
+        val (st, _) = http("POST", id, JSONObject().put("key", k).put("blob", encrypt(payload, pin, id)))
+        if (st !in 200..201) throw java.io.IOException("שרת החזיר $st · $lastBody")
         setStatus("גובה בהצלחה")
     }
 
