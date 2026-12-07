@@ -53,10 +53,10 @@ val NavyGold = Palette(
 )
 
 val GreenWhite = Palette(
-    deep = Color(0xFFE9F1E9), bg = Color(0xFFF6F9F6), card = Color(0xFFFFFFFF), light = Color(0xFFDCEEDC),
-    blue = Color(0xFF2E7D32), gold = Color(0xFF3E8E41), yellow = Color(0xFF2E7D32), onGold = Color(0xFFFFFFFF),
-    text = Color(0xFF1C2A1D), dim = Color(0xFF566857), line = Color(0x1F2E7D32),
-    header = Color(0xFF3E8E41), onHeader = Color(0xFFFFFFFF), muted = Color(0xFF9DB59E), isLight = true,
+    deep = Color(0xFF1B5E20), bg = Color(0xFF2E7D32), card = Color(0xFF388E3C), light = Color(0xFF4CAF50),
+    blue = Color(0xFFFFFFFF), gold = Color(0xFFFFFFFF), yellow = Color(0xFFFFFFFF), onGold = Color(0xFF1B5E20),
+    text = Color(0xFFFFFFFF), dim = Color(0xFFC8E6C9), line = Color(0x33FFFFFF),
+    header = Color(0xFF1B5E20), onHeader = Color(0xFFFFFFFF), muted = Color(0xFF81C784), isLight = true,
 )
 
 object Themes {
