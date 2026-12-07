@@ -36,6 +36,7 @@ object Updater {
     fun init(ctx: Context) { logFile = File(ctx.filesDir, "update.log") }
 
     fun log(msg: String) {
+        android.util.Log.i("DuduUpdate", msg)
         runCatching {
             val line = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()) + "  " + msg
             val lines = (if (logFile.exists()) logFile.readLines() else emptyList()) + line
@@ -73,6 +74,16 @@ object Updater {
                 if (manual) status.value = "הגרסה מעודכנת ($name)"
                 return
             }
+            // Loop guard: a launch-time check doesn't retry the same version again and again.
+            val prefs = app.getSharedPreferences("updater", Context.MODE_PRIVATE)
+            val lastCode = prefs.getLong("attemptCode", 0); val lastAt = prefs.getLong("attemptAt", 0)
+            if (lastCode == remote) log("note: an earlier install of $name did not complete (installed is still $cur)")
+            if (!manual && lastCode == remote && System.currentTimeMillis() - lastAt < 30 * 60_000) {
+                log("check: installed=$cur, server=$remote ($name) → tried less than 30 min ago, waiting (Settings › בדוק עדכון to retry now)")
+                status.value = "עדכון $name מוכן: הגדרות ← בדוק עדכון"
+                return
+            }
+            prefs.edit().putLong("attemptCode", remote).putLong("attemptAt", System.currentTimeMillis()).apply()
             log("check: installed=$cur, server=$remote ($name) → update available, downloading")
             status.value = "מוריד עדכון $name…"
             val apk = File(app.cacheDir, "update.apk")
@@ -113,21 +124,14 @@ object Updater {
         }
     }
 
-    private suspend fun install(ctx: Context, apk: File, name: String) = withContext(Dispatchers.IO) {
-        val pi = ctx.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-            setAppPackageName(ctx.packageName)
-            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-        }
-        val id = pi.createSession(params)
-        pi.openSession(id).use { s ->
-            s.openWrite("dudutv.apk", 0, apk.length()).use { out -> apk.inputStream().use { it.copyTo(out) }; s.fsync(out) }
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-            val intent = PendingIntent.getBroadcast(ctx, id, Intent(ctx, InstallReceiver::class.java), flags)
-            s.commit(intent.intentSender)
-        }
-        log("install: session $id committed for $name")
-        status.value = "מתקין את גרסה $name…"
+    /** Hands the APK to the system installer (works on TVs whose vendors restrict session installs). */
+    private fun install(ctx: Context, apk: File, name: String) {
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".updates", apk)
+        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(i)
+        log("install: $name handed to the system installer (waiting for the user to press Install)")
+        status.value = "לחץ \"התקן\" בחלון שנפתח כדי לעדכן ל-$name"
     }
 }
 
