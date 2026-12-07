@@ -29,6 +29,7 @@ class TgDataSource : BaseDataSource(true) {
         val size = dataSpec.uri.getQueryParameter("size")?.toLongOrNull() ?: 0L
         transferInitializing(dataSpec)
         pos = dataSpec.position
+        availEnd = 0
         runBlocking { Tg.downloadFrom(fileId, pos) }
         remaining = when {
             dataSpec.length != C.LENGTH_UNSET.toLong() -> dataSpec.length
@@ -39,31 +40,55 @@ class TgDataSource : BaseDataSource(true) {
         return remaining
     }
 
+    /** End of the bytes known to be on disk from [pos] (asks TDLib only when we reach it). */
+    private var availEnd = 0L
+    private var raf: java.io.RandomAccessFile? = null
+    private var rafPath: String? = null
+
+    private fun waitAvailable() {
+        runBlocking {
+            var waited = 0
+            while (true) {
+                val p = Tg.prefix(fileId, pos)
+                if (p > 0) { availEnd = pos + p; return@runBlocking }
+                if (waited > 120_000) throw IOException("Telegram download stalled")
+                kotlinx.coroutines.delay(100); waited += 100
+            }
+        }
+    }
+
+    private fun file(): java.io.RandomAccessFile? {
+        raf?.let { return it }
+        val path = runBlocking { Tg.localPath(fileId) } ?: return null
+        return runCatching { java.io.RandomAccessFile(path, "r") }.getOrNull()?.also { raf = it; rafPath = path }
+    }
+
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (remaining == 0L) return C.RESULT_END_OF_INPUT
-        val want = if (remaining > 0) minOf(length.toLong(), remaining) else length.toLong()
-        val data = runBlocking {
-            var waited = 0
-            var avail = Tg.prefix(fileId, pos)
-            while (avail <= 0) {
-                if (waited > 120_000) throw IOException("Telegram download stalled")
-                kotlinx.coroutines.delay(150); waited += 150
-                avail = Tg.prefix(fileId, pos)
-            }
-            Tg.readPart(fileId, pos, minOf(want, avail, 512 * 1024L))
-        } ?: throw IOException("readFilePart failed")
-        if (data.isEmpty()) return C.RESULT_END_OF_INPUT
-        System.arraycopy(data, 0, buffer, offset, data.size)
-        pos += data.size
-        if (remaining > 0) remaining -= data.size
-        bytesTransferred(data.size)
-        return data.size
+        if (pos >= availEnd) waitAvailable()
+        var n = minOf(length.toLong(), availEnd - pos)
+        if (remaining > 0) n = minOf(n, remaining)
+        // Fast path: read straight from the file TDLib is writing to.
+        val f = file()
+        val got = if (f != null) {
+            try { f.seek(pos); f.read(buffer, offset, n.toInt()) } catch (e: IOException) { runCatching { f.close() }; raf = null; -1 }
+        } else -1
+        val count = if (got > 0) got else {
+            val data = runBlocking { Tg.readPart(fileId, pos, minOf(n, 512 * 1024L)) } ?: throw IOException("readFilePart failed")
+            if (data.isEmpty()) return C.RESULT_END_OF_INPUT
+            System.arraycopy(data, 0, buffer, offset, data.size); data.size
+        }
+        pos += count
+        if (remaining > 0) remaining -= count
+        bytesTransferred(count)
+        return count
     }
 
     override fun getUri(): Uri? = uri
 
     override fun close() {
+        runCatching { raf?.close() }; raf = null
         if (uri != null) { uri = null; transferEnded() }
     }
 }

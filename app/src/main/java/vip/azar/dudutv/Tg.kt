@@ -179,6 +179,9 @@ object Tg {
     suspend fun prefix(fileId: Int, offset: Long): Long =
         client.getFileDownloadedPrefixSize(fileId = fileId, offset = offset).ok()?.size ?: 0L
 
+    /** Path of the (partly) downloaded file on disk, once TDLib has created it. */
+    suspend fun localPath(fileId: Int): String? = client.getFile(fileId = fileId).ok()?.local?.path?.ifBlank { null }
+
     suspend fun readPart(fileId: Int, offset: Long, count: Long): ByteArray? =
         client.readFilePart(fileId = fileId, offset = offset, count = count).ok()?.data
 
