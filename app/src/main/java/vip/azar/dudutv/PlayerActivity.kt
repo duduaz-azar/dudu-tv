@@ -363,7 +363,7 @@ class PlayerActivity : ComponentActivity() {
                         else -> "טוען את המשך הסרטון…"
                     }
                     val slow = if (done > 0 && sp < 1.0 && now - started > 8000) "\nטלגרם שולח לאט, הניגון יתחיל כשייאסף מספיק" else ""
-                    tgStatus.text = "$stage\nהורדו %.1f MB$pct · %.1f MB/s$slow".format(mb, sp)
+                    tgStatus.text = stage + "\nהורדו " + "%.1f".format(mb) + " MB" + pct + " · " + "%.1f".format(sp) + " MB/s" + slow
                     tgStatus.visibility = View.VISIBLE
                 } else tgStatus.visibility = View.GONE
                 kotlinx.coroutines.delay(700)
