@@ -143,17 +143,21 @@ ${profileSection()}
 <p class=msg>הקוד שלך: <b dir=ltr style='font-size:22px;letter-spacing:2px'>${Profile.pretty(c)}</b><br><span class=m>${esc(Profile.status.value)}</span></p>
 <p class=m>כל שינוי נשמר אוטומטית, מוצפן ב-PIN שלך. בטלוויזיה אחרת: הגדרות ← סרוק ← "שחזור פרופיל" עם הקוד וה-PIN.</p>
 <form method=post action='/profile/sync'><input type=hidden name=t value='$token'><button>גבה עכשיו</button></form>
+<details><summary class=m style='margin-top:14px;cursor:pointer'>שחזור פרופיל (מחליף את ההגדרות בטלוויזיה הזו)</summary>
+${restoreForm()}</details>
 """ else """
 <h2>פרופיל גיבוי</h2>
 <p class=m>שומר את כל ההגדרות (חשבונות, תיקיות, מועדפים, המשך צפייה, צבעים) מוצפנות בשרת, כדי לשחזר אותן בטלוויזיה אחרת בלי להקליד שוב.</p>
 <form method=post action='/profile/create'><input type=hidden name=t value='$token'>
 <input name=pin placeholder='בחר PIN (4 עד 12 ספרות)' inputmode=numeric dir=ltr required><button>צור פרופיל</button></form>
 <h2>שחזור פרופיל קיים</h2>
-<form method=post action='/profile/restore'><input type=hidden name=t value='$token'>
-<input name=code placeholder='קוד, למשל ABCDE-FGH23' dir=ltr autocapitalize=characters required>
-<input name=pin placeholder='PIN' inputmode=numeric dir=ltr required><button>שחזר</button></form>
+${restoreForm()}
 """
     }
+
+    private fun restoreForm() = """<form method=post action='/profile/restore'><input type=hidden name=t value='$token'>
+<input name=code placeholder='קוד, למשל ABCDE-FGH23' dir=ltr autocapitalize=characters required>
+<input name=pin placeholder='PIN' inputmode=numeric dir=ltr required><button>שחזר</button></form>"""
 
     private fun respond(c: Socket, code: Int, inner: String) {
         val html = """<!doctype html><html lang=he dir=rtl><head><meta charset=utf-8>
