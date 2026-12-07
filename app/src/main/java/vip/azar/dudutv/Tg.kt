@@ -164,6 +164,13 @@ object Tg {
     suspend fun download(fileId: Int): File? =
         client.downloadFile(fileId = fileId, priority = 32, offset = 0, limit = 0, synchronous = false).ok()
 
+    /** The video of a message, looked up again (for "continue watching"). Starts TDLib if needed. */
+    suspend fun videoOf(ctx: Context, chatId: Long, msgId: Long): VideoRef? {
+        start(ctx)
+        kotlinx.coroutines.withTimeoutOrNull(15_000) { auth.first { it is AuthorizationStateReady } } ?: return null
+        return client.getMessage(chatId = chatId, messageId = msgId).ok()?.toUi()?.video
+    }
+
     // ---- streaming: read a file while TDLib is still downloading it
     suspend fun downloadFrom(fileId: Int, offset: Long) {
         client.downloadFile(fileId = fileId, priority = 32, offset = offset, limit = 0, synchronous = false).ok()

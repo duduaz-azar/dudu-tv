@@ -161,17 +161,17 @@ fun KeysSetup() {
 
 // ---------- Browser ----------
 
-data class VideoRef(val fileId: Int, val duration: Int, val sizeBytes: Long, val mini: ByteArray?, val title: String)
+data class VideoRef(val fileId: Int, val duration: Int, val sizeBytes: Long, val mini: ByteArray?, val title: String, val chatId: Long = 0, val msgId: Long = 0)
 data class MsgUi(val id: Long, val date: Int, val text: String, val video: VideoRef?)
 
 fun Message.toUi(): MsgUi = when (val c = content) {
     is MessageText -> MsgUi(id, date, c.text.text, null)
-    is MessageVideo -> MsgUi(id, date, c.caption.text, VideoRef(c.video.video.id, c.video.duration, c.video.video.size, c.video.minithumbnail?.data, c.caption.text.ifBlank { c.video.fileName }))
-    is MessageAnimation -> MsgUi(id, date, c.caption.text, VideoRef(c.animation.animation.id, c.animation.duration, c.animation.animation.size, c.animation.minithumbnail?.data, c.caption.text.ifBlank { "GIF" }))
-    is MessageVideoNote -> MsgUi(id, date, "", VideoRef(c.videoNote.video.id, c.videoNote.duration, c.videoNote.video.size, c.videoNote.minithumbnail?.data, "הודעת וידאו"))
+    is MessageVideo -> MsgUi(id, date, c.caption.text, VideoRef(c.video.video.id, c.video.duration, c.video.video.size, c.video.minithumbnail?.data, c.caption.text.ifBlank { c.video.fileName }, chatId, id))
+    is MessageAnimation -> MsgUi(id, date, c.caption.text, VideoRef(c.animation.animation.id, c.animation.duration, c.animation.animation.size, c.animation.minithumbnail?.data, c.caption.text.ifBlank { "GIF" }, chatId, id))
+    is MessageVideoNote -> MsgUi(id, date, "", VideoRef(c.videoNote.video.id, c.videoNote.duration, c.videoNote.video.size, c.videoNote.minithumbnail?.data, "הודעת וידאו", chatId, id))
     is MessageDocument ->
         if (c.document.mimeType.startsWith("video/"))
-            MsgUi(id, date, c.caption.text, VideoRef(c.document.document.id, 0, c.document.document.size, c.document.minithumbnail?.data, c.caption.text.ifBlank { c.document.fileName }))
+            MsgUi(id, date, c.caption.text, VideoRef(c.document.document.id, 0, c.document.document.size, c.document.minithumbnail?.data, c.caption.text.ifBlank { c.document.fileName }, chatId, id))
         else MsgUi(id, date, "📄 " + c.document.fileName + "\n" + c.caption.text, null)
     is MessagePhoto -> MsgUi(id, date, "🖼 " + c.caption.text, null)
     else -> MsgUi(id, date, "[" + c::class.simpleName.orEmpty().removePrefix("Message") + "]", null)
@@ -305,10 +305,18 @@ fun PlayerScreen(v: VideoRef, onBack: () -> Unit) {
     LaunchedEffect(v.fileId) {
         PlayQueue.play(
             ctx,
-            listOf(PlayItem("tg://file/${v.fileId}?size=${v.sizeBytes}", v.title, progressKey = "tg:${v.fileId}")),
+            listOf(tgPlayItem(v)),
             0,
         )
         onBack()
     }
     Message("פותח את הסרטון…")
 }
+
+
+fun tgPlayItem(v: VideoRef) = PlayItem(
+    "tg://file/${v.fileId}?size=${v.sizeBytes}", v.title,
+    progressKey = "tg:${v.chatId}:${v.msgId}",
+    tg = org.json.JSONObject().put("chatId", v.chatId).put("msgId", v.msgId).put("title", v.title)
+        .put("thumb", v.mini?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) } ?: ""),
+)

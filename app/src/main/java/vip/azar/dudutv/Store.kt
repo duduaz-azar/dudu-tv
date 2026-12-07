@@ -57,7 +57,7 @@ data class VodItem(
     }
 }
 
-data class Progress(val pos: Long, val dur: Long, val ts: Long, val item: VodItem?, val epId: Int?, val label: String)
+data class Progress(val pos: Long, val dur: Long, val ts: Long, val item: VodItem?, val epId: Int?, val label: String, val tg: JSONObject? = null)
 
 object Store {
     private lateinit var p: SharedPreferences
@@ -131,12 +131,13 @@ object Store {
         Progress(
             o.optLong("pos"), o.optLong("dur"), o.optLong("ts"),
             o.optJSONObject("item")?.let { runCatching { VodItem.from(it) }.getOrNull() },
-            if (o.has("ep")) o.optInt("ep") else null, o.optString("label"),
+            if (o.has("ep")) o.optInt("ep") else null, o.optString("label"), o.optJSONObject("tg"),
         )
     }
 
-    fun saveProgress(key: String, pos: Long, dur: Long, item: VodItem?, epId: Int?, label: String) {
+    fun saveProgress(key: String, pos: Long, dur: Long, item: VodItem?, epId: Int?, label: String, tg: JSONObject? = null) {
         val o = JSONObject().put("pos", pos).put("dur", dur).put("ts", System.currentTimeMillis()).put("label", label)
+        tg?.let { o.put("tg", it) }
         item?.let { o.put("item", it.toJson()) }
         epId?.let { o.put("ep", it) }
         progress[key] = o
@@ -181,6 +182,12 @@ object Store {
 
     fun flag(k: String) = p.getBoolean(k, false)
     fun setFlag(k: String) { p.edit().putBoolean(k, true).apply() }
+
+    /** Telegram videos started but not finished, newest first. */
+    fun continueTelegram(): List<Pair<String, Progress>> =
+        progress.keys.filter { it.startsWith("tg:") }.mapNotNull { k -> progress(k)?.let { k to it } }
+            .filter { it.second.tg != null && it.second.pos > 30_000 && (it.second.dur <= 0 || it.second.pos < it.second.dur * 0.95) }
+            .sortedByDescending { it.second.ts }.take(30)
 
     // ---- Telegram API keys (entered by the user, never built in)
     fun setTgKeys(id: Int, hash: String) {

@@ -23,6 +23,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -640,9 +641,61 @@ private fun PosterGrid(items: List<VodItem>, progress: (VodItem) -> Float?) {
 fun ContinueTab() {
     val pv by Store.progressVersion.collectAsState()
     val list = remember(pv) { Store.continueWatching() }
-    if (list.isEmpty()) { Message("אין עדיין מה להמשיך", "סרטים ופרקים שהתחלת לראות יופיעו כאן"); return }
-    val byKey = list.associate { it.first.key to it.second }
-    PosterGrid(list.map { it.first }) { i -> byKey[i.key]?.takeIf { it.dur > 0 }?.let { it.pos.toFloat() / it.dur } }
+    val tg = remember(pv) { Store.continueTelegram() }
+    if (list.isEmpty() && tg.isEmpty()) { Message("אין עדיין מה להמשיך", "סרטים, פרקים וסרטוני טלגרם שהתחלת לראות יופיעו כאן"); return }
+    Column(Modifier.fillMaxSize()) {
+        if (tg.isNotEmpty()) TelegramContinueRow(tg)
+        if (list.isNotEmpty()) {
+            val byKey = list.associate { it.first.key to it.second }
+            Box(Modifier.weight(1f)) {
+                PosterGrid(list.map { it.first }) { i -> byKey[i.key]?.takeIf { it.dur > 0 }?.let { it.pos.toFloat() / it.dur } }
+            }
+        }
+    }
+}
+
+@Composable
+fun TelegramContinueRow(items: List<Pair<String, Progress>>) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var msg by remember { mutableStateOf<String?>(null) }
+    Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("מטלגרם", color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            msg?.let { Text("   $it", color = TextDim, fontSize = 14.sp) }
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(4.dp)) {
+            items(items, key = { it.first }) { (_, p) ->
+                val meta = p.tg!!
+                val thumb = remember(meta) {
+                    meta.optString("thumb").takeIf { it.isNotEmpty() }?.let {
+                        runCatching { val b = android.util.Base64.decode(it, 0); android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap() }.getOrNull()
+                    }
+                }
+                TvCard(onClick = {
+                    scope.launch {
+                        msg = "פותח…"
+                        val v = Tg.videoOf(ctx, meta.optLong("chatId"), meta.optLong("msgId"))
+                        msg = if (v == null) "לא הצלחתי לפתוח (צריך להיות מחובר לטלגרם)" else null
+                        v?.let { PlayQueue.play(ctx, listOf(tgPlayItem(it)), 0) }
+                    }
+                }, modifier = Modifier.width(220.dp)) {
+                    Column {
+                        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(NavyLight), contentAlignment = Alignment.Center) {
+                            Text("▶", color = Muted, fontSize = 24.sp)
+                            thumb?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                            if (p.dur > 0) ProgressBar(p.pos.toFloat() / p.dur, Modifier.align(Alignment.BottomCenter))
+                        }
+                        Text(
+                            meta.optString("title").ifBlank { "סרטון" }, color = TextMain, fontSize = 13.sp, maxLines = 2,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(8.dp).height(34.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -46,6 +46,7 @@ data class PlayItem(
     val epId: Int? = null,
     val subs: Subs.Query? = null,
     val liveKey: String? = null,
+    val tg: org.json.JSONObject? = null,
 )
 
 object PlayQueue {
@@ -65,6 +66,8 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var view: PlayerView
     private lateinit var osd: TextView
     private lateinit var panel: ListView
+    private lateinit var tgStatus: TextView
+    private var tgJob: kotlinx.coroutines.Job? = null
     private lateinit var http: OkHttpDataSource.Factory
     private val handler = Handler(Looper.getMainLooper())
     private var triedAlt = false
@@ -130,6 +133,16 @@ class PlayerActivity : ComponentActivity() {
             }
             setOnItemClickListener { _, _, pos, _ -> PlayQueue.index = pos; load(); hidePanel() }
         }
+        tgStatus = TextView(this).apply {
+            setTextColor(Color.parseColor("#EEF2F8"))
+            setBackgroundColor(Color.parseColor("#D9050E1F"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setPadding(48, 28, 48, 28)
+            gravity = Gravity.CENTER
+            textDirection = TextView.TEXT_DIRECTION_ANY_RTL
+            visibility = View.GONE
+        }
+        root.addView(tgStatus, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         root.addView(panel, FrameLayout.LayoutParams((460 * resources.displayMetrics.density).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END))
         setContentView(root)
         if (item.live) view.useController = false
@@ -194,6 +207,7 @@ class PlayerActivity : ComponentActivity() {
         audioChecked = false
         http.setDefaultRequestProperties(it.headers)
         it.liveKey?.let { k -> Store.addRecentLive(k) }
+        watchTelegram(it)
         player.setMediaItem(mediaItem(urlOverride ?: it.url))
         val p = it.progressKey?.let { k -> Store.progress(k) }
         if (!fromStart && p != null && p.pos > 30_000 && (p.dur <= 0 || p.pos < p.dur - 60_000)) player.seekTo(p.pos)
@@ -309,7 +323,7 @@ class PlayerActivity : ComponentActivity() {
         val dur = player.duration.takeIf { d -> d > 0 } ?: 0L
         val pos = if (done) dur else player.currentPosition
         if (pos <= 0 && !done) return
-        Store.saveProgress(key, pos, dur, it.vod, it.epId, it.title)
+        Store.saveProgress(key, pos, dur, it.vod, it.epId, it.title, it.tg)
     }
 
     private fun showOsd(text: String) {
@@ -320,6 +334,42 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private val hideOsd = Runnable { osd.visibility = TextView.GONE }
+
+    /** While a Telegram video loads: what's happening, how fast, and how much is already here. */
+    private fun watchTelegram(p: PlayItem) {
+        tgJob?.cancel()
+        if (!p.url.startsWith("tg://")) { tgStatus.visibility = View.GONE; return }
+        val uri = Uri.parse(p.url)
+        val id = uri.pathSegments.lastOrNull()?.toIntOrNull() ?: return
+        val size = uri.getQueryParameter("size")?.toLongOrNull() ?: 0L
+        tgJob = lifecycleScope.launch {
+            var lastBytes = -1L; var lastT = System.currentTimeMillis(); var speed = 0.0; var done = 0L
+            val started = System.currentTimeMillis()
+            launch { Tg.files.collect { f -> if (f.id == id) done = f.local.downloadedSize } }
+            while (true) {
+                val now = System.currentTimeMillis()
+                if (lastBytes >= 0 && now > lastT) speed = speed * 0.6 + (done - lastBytes) * 1000.0 / (now - lastT) * 0.4
+                lastBytes = done; lastT = now
+                val st = player.playbackState
+                val waiting = st == Player.STATE_BUFFERING || st == Player.STATE_IDLE
+                if (waiting) {
+                    val mb = done / 1048576.0
+                    val sp = speed / 1048576.0
+                    val pct = if (size > 0) " (${(done * 100 / size)}%)" else ""
+                    val stage = when {
+                        done <= 0 && now - started < 4000 -> "מתחבר לטלגרם…"
+                        done <= 0 -> "ממתין לטלגרם שיתחיל לשלוח את הקובץ…"
+                        player.duration <= 0 -> "קורא את פרטי הסרטון (לפעמים הם בסוף הקובץ)…"
+                        else -> "טוען את המשך הסרטון…"
+                    }
+                    val slow = if (done > 0 && sp < 1.0 && now - started > 8000) "\nטלגרם שולח לאט, הניגון יתחיל כשייאסף מספיק" else ""
+                    tgStatus.text = "$stage\nהורדו %.1f MB$pct · %.1f MB/s$slow".format(mb, sp)
+                    tgStatus.visibility = View.VISIBLE
+                } else tgStatus.visibility = View.GONE
+                kotlinx.coroutines.delay(700)
+            }
+        }
+    }
 
     private fun showPanel() {
         (panel.adapter as BaseAdapter).notifyDataSetChanged()
