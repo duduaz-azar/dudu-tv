@@ -49,7 +49,7 @@ val NavyGold = Palette(
     deep = Color(0xFF050E1F), bg = Color(0xFF07142A), card = Color(0xFF0C1F3E), light = Color(0xFF132B52),
     blue = Color(0xFF2F6FD6), gold = Color(0xFFD4A537), yellow = Color(0xFFF2C94C), onGold = Color(0xFF1B1405),
     text = Color(0xFFEEF2F8), dim = Color(0xFF93A3BD), line = Color(0x14FFFFFF),
-    header = Color(0xFF050E1F), onHeader = Color(0xFFEEF2F8), muted = Muted, isLight = false,
+    header = Color(0xFF050E1F), onHeader = Color(0xFFEEF2F8), muted = Color(0xFF4B5F82), isLight = false,
 )
 
 val GreenWhite = Palette(
