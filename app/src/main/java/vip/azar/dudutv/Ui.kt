@@ -1,6 +1,7 @@
 package vip.azar.dudutv
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -37,18 +38,73 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Surface
 import coil.compose.AsyncImage
 
-// Palette from MultiView VOD: navy / blue / gold
-val NavyDeep = Color(0xFF050E1F)
-val Navy = Color(0xFF07142A)
-val NavyCard = Color(0xFF0C1F3E)
-val NavyLight = Color(0xFF132B52)
-val Blue = Color(0xFF2F6FD6)
-val Gold = Color(0xFFD4A537)
-val Yellow = Color(0xFFF2C94C)
-val OnGold = Color(0xFF1B1405)
-val TextMain = Color(0xFFEEF2F8)
-val TextDim = Color(0xFF93A3BD)
-val Line = Color(0x14FFFFFF)
+/** App colours. Two themes: navy/blue/gold (default) and green/white. Switched in Settings. */
+data class Palette(
+    val deep: Color, val bg: Color, val card: Color, val light: Color, val blue: Color, val gold: Color,
+    val yellow: Color, val onGold: Color, val text: Color, val dim: Color, val line: Color,
+    val header: Color, val onHeader: Color, val muted: Color, val isLight: Boolean,
+)
+
+val NavyGold = Palette(
+    deep = Color(0xFF050E1F), bg = Color(0xFF07142A), card = Color(0xFF0C1F3E), light = Color(0xFF132B52),
+    blue = Color(0xFF2F6FD6), gold = Color(0xFFD4A537), yellow = Color(0xFFF2C94C), onGold = Color(0xFF1B1405),
+    text = Color(0xFFEEF2F8), dim = Color(0xFF93A3BD), line = Color(0x14FFFFFF),
+    header = Color(0xFF050E1F), onHeader = Color(0xFFEEF2F8), muted = Muted, isLight = false,
+)
+
+val GreenWhite = Palette(
+    deep = Color(0xFFE9F1E9), bg = Color(0xFFF6F9F6), card = Color(0xFFFFFFFF), light = Color(0xFFDCEEDC),
+    blue = Color(0xFF2E7D32), gold = Color(0xFF3E8E41), yellow = Color(0xFF2E7D32), onGold = Color(0xFFFFFFFF),
+    text = Color(0xFF1C2A1D), dim = Color(0xFF566857), line = Color(0x1F2E7D32),
+    header = Color(0xFF3E8E41), onHeader = Color(0xFFFFFFFF), muted = Color(0xFF9DB59E), isLight = true,
+)
+
+object Themes {
+    val all = listOf("navy" to NavyGold, "green" to GreenWhite)
+    var current by mutableStateOf(NavyGold)
+    fun apply(id: String) { current = all.firstOrNull { it.first == id }?.second ?: NavyGold }
+}
+
+val NavyDeep: Color get() = Themes.current.deep
+val Navy: Color get() = Themes.current.bg
+val NavyCard: Color get() = Themes.current.card
+val NavyLight: Color get() = Themes.current.light
+val Blue: Color get() = Themes.current.blue
+val Gold: Color get() = Themes.current.gold
+val Yellow: Color get() = Themes.current.yellow
+val OnGold: Color get() = Themes.current.onGold
+val TextMain: Color get() = Themes.current.text
+val TextDim: Color get() = Themes.current.dim
+val Line: Color get() = Themes.current.line
+val HeaderBg: Color get() = Themes.current.header
+val OnHeader: Color get() = Themes.current.onHeader
+val Muted: Color get() = Themes.current.muted
+
+val LogoScript = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(R.font.yellowtail))
+val LogoTech = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(R.font.michroma))
+
+/** Logo B: "Dudu" in neon script + "TV" in a tech frame. */
+@Composable
+fun DuduLogo(size: Float = 34f) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Dudu", fontFamily = LogoScript, fontSize = size.sp,
+                    color = if (Themes.current.isLight) OnHeader else Yellow,
+                    style = androidx.compose.ui.text.TextStyle(
+                        shadow = androidx.compose.ui.graphics.Shadow(if (Themes.current.isLight) Color(0x66000000) else Gold, blurRadius = 18f),
+                    ),
+                )
+                Spacer(Modifier.width((size / 4).dp))
+                Text(
+                    "TV", fontFamily = LogoTech, fontSize = (size * 0.36f).sp, color = OnHeader,
+                    modifier = Modifier.border(1.5.dp, if (Themes.current.isLight) OnHeader else Blue, RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+    }
+}
 
 /** True inside a [TvCard] that has focus. */
 val LocalFocused = compositionLocalOf { false }
@@ -189,7 +245,7 @@ fun CategoryColumn(
                         c.name, color = if (on) Yellow else if (f) TextMain else TextDim, fontSize = 14.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
                     )
-                    if (c.count >= 0) Text("${c.count}", color = Color(0xFF5D6F8C), fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp))
+                    if (c.count >= 0) Text("${c.count}", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 6.dp))
                 }
             }
         }
@@ -208,7 +264,7 @@ fun PosterCard(item: VodItem, progress: Float?, fav: Boolean, onLongClick: (() -
     TvCard(onClick = onClick, onLongClick = onLongClick, modifier = Modifier.fillMaxWidth()) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(NavyLight), contentAlignment = Alignment.Center) {
-                Text("▶", color = Color(0xFF4B5F82), fontSize = 24.sp)
+                Text("▶", color = Muted, fontSize = 24.sp)
                 if (item.poster.isNotBlank()) AsyncImage(item.poster, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 if (fav) Text("★", color = Yellow, fontSize = 20.sp, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp))
                 progress?.let { ProgressBar(it, Modifier.align(Alignment.BottomCenter)) }
@@ -230,7 +286,7 @@ fun ChannelTile(ch: LiveCh, fav: Boolean, onClick: () -> Unit, onLongClick: () -
     TvCard(onClick = onClick, onLongClick = onLongClick, modifier = Modifier.fillMaxWidth()) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(NavyLight), contentAlignment = Alignment.Center) {
-                Text(ch.name.take(2), color = Color(0xFF4B5F82), fontSize = 20.sp)
+                Text(ch.name.take(2), color = Muted, fontSize = 20.sp)
                 if (ch.logo.isNotBlank()) AsyncImage(ch.logo, null, Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
                 if (fav) Text("★", color = Yellow, fontSize = 20.sp, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp))
             }

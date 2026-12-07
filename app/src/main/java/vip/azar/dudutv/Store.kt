@@ -109,6 +109,9 @@ object Store {
     var selectedLive: String
         get() = p.getString("selLive", "") .orEmpty()
         set(v) { p.edit().putString("selLive", v).apply() }
+    var theme: String
+        get() = p.getString("theme", "navy").orEmpty()
+        set(v) { p.edit().putString("theme", v).apply() }
     var selectedVod: String
         get() = p.getString("selVod", "").orEmpty()
         set(v) { p.edit().putString("selVod", v).apply() }

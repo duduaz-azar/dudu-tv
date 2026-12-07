@@ -44,6 +44,7 @@ class App : Application() {
         Store.init(this)
         Net.init(this)
         Updater.init(this)
+        Themes.apply(Store.theme)
         val crashFile = java.io.File(filesDir, "crash.txt")
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
@@ -134,12 +135,10 @@ fun Home() {
     LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); runCatching { UiState.tabFocus.requestFocus() } }
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().background(NavyDeep).padding(horizontal = 24.dp, vertical = 10.dp),
+            Modifier.fillMaxWidth().background(HeaderBg).padding(horizontal = 24.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("▶ ", color = Gold, fontSize = 20.sp)
-            Text("Dudu ", color = TextMain, fontSize = 20.sp)
-            Text("TV", color = Gold, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            DuduLogo(34f)
             Spacer(Modifier.width(28.dp))
             LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(4.dp)) {
                 items(TABS.size) { i ->
@@ -464,7 +463,7 @@ fun DetailsScreen(item: VodItem) {
                             }
                         }
                         Spacer(Modifier.height(10.dp))
-                        info?.plot?.takeIf { it.isNotBlank() }?.let { Text(it, color = Color(0xFFD4DCEB), fontSize = 15.sp, lineHeight = 22.sp, maxLines = 5, overflow = TextOverflow.Ellipsis) }
+                        info?.plot?.takeIf { it.isNotBlank() }?.let { Text(it, color = TextMain, fontSize = 15.sp, lineHeight = 22.sp, maxLines = 5, overflow = TextOverflow.Ellipsis) }
                         Spacer(Modifier.height(6.dp))
                         info?.director?.takeIf { it.isNotBlank() }?.let { Text("במאי: $it", color = TextDim, fontSize = 13.sp, maxLines = 1) }
                     }
@@ -533,7 +532,7 @@ fun PersonCard(p: Person, onClick: () -> Unit) {
     TvCard(onClick = onClick, modifier = Modifier.width(104.dp)) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).background(NavyLight), contentAlignment = Alignment.Center) {
-                Text(p.name.split(' ').mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString(""), color = Color(0xFF4B5F82), fontSize = 22.sp)
+                Text(p.name.split(' ').mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString(""), color = Muted, fontSize = 22.sp)
                 if (p.image != null) AsyncImage(p.image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
             Text(
@@ -742,6 +741,12 @@ fun SettingsScreen() {
                 TvButton("רענן קטלוגים") { Net.clearCache(); Xtream.clearMem(); M3u.clearMem(); status = "המטמון נוקה. הקטלוגים ייטענו מחדש" }
                 if (tg != null) TvButton("מחק מפתחות טלגרם") { Tg.logOut(); Store.clearTgKeys(); status = "טלגרם נותק" }
                 TvButton("בדוק עדכון") { scope.launch { Updater.check(ctx, manual = true); logLines = Updater.readLog() } }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("ערכת צבעים", color = TextMain, fontSize = 17.sp)
+                TvButton("כחול · זהב", selected = Themes.current == NavyGold) { Store.theme = "navy"; Themes.apply("navy") }
+                TvButton("ירוק · לבן", selected = Themes.current == GreenWhite) { Store.theme = "green"; Themes.apply("green") }
             }
             Spacer(Modifier.height(10.dp))
             Text("יומן עדכונים · גרסה ${BuildConfig.VERSION_NAME}", color = TextMain, fontSize = 17.sp)
