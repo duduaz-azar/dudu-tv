@@ -59,6 +59,12 @@ val GreenWhite = Palette(
     header = Color(0xFF1B5E20), onHeader = Color(0xFFFFFFFF), muted = Color(0xFF81C784), isLight = true,
 )
 
+/** User display size (Settings › גודל תצוגה), on top of the TV's own density. */
+object UiScale {
+    var value by mutableFloatStateOf(1f)
+    fun set(v: Float) { value = (Math.round(v * 20) / 20f).coerceIn(0.7f, 1.4f); Store.uiScale = value }
+}
+
 object Themes {
     val all = listOf("navy" to NavyGold, "green" to GreenWhite)
     var current by mutableStateOf(NavyGold)

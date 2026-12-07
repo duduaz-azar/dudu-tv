@@ -47,6 +47,7 @@ class App : Application() {
         Net.init(this)
         Updater.init(this)
         Themes.apply(Store.theme)
+        UiScale.value = Store.uiScale
         val crashFile = java.io.File(filesDir, "crash.txt")
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
@@ -77,7 +78,7 @@ class MainActivity : ComponentActivity() {
             val d = androidx.compose.ui.platform.LocalDensity.current
             CompositionLocalProvider(
                 LocalLayoutDirection provides LayoutDirection.Rtl,
-                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 0.91f, d.fontScale),
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 0.91f * UiScale.value, d.fontScale),
             ) {
                 Box(Modifier.fillMaxSize().background(Navy)) {
                     DuduApp()
@@ -812,6 +813,14 @@ fun SettingsScreen() {
                 Text("ערכת צבעים", color = TextMain, fontSize = 17.sp)
                 TvButton("כחול · זהב", selected = Themes.current == NavyGold) { Store.theme = "navy"; Themes.apply("navy") }
                 TvButton("ירוק · לבן", selected = Themes.current == GreenWhite) { Store.theme = "green"; Themes.apply("green") }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("גודל תצוגה", color = TextMain, fontSize = 17.sp)
+                TvButton("−") { UiScale.set(UiScale.value - 0.05f) }
+                Text("${Math.round(UiScale.value * 100)}%", color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                TvButton("+") { UiScale.set(UiScale.value + 0.05f) }
+                TvButton("איפוס") { UiScale.set(1f) }
             }
             Spacer(Modifier.height(10.dp))
             Text("יומן עדכונים · גרסה ${BuildConfig.VERSION_NAME}", color = TextMain, fontSize = 17.sp)
