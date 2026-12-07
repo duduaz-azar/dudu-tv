@@ -127,7 +127,8 @@ object Profile {
     private var lastBody = ""
 
     private suspend fun http(method: String, id: String, body: JSONObject? = null): Pair<Int, JSONObject?> = withContext(Dispatchers.IO) {
-        val b = Request.Builder().url(API + id).header("Cache-Control", "no-cache")
+        // The site's Cloudflare rules only accept API POSTs that carry the site's own Origin.
+        val b = Request.Builder().url(API + id).header("Cache-Control", "no-cache").header("Origin", "https://www.azar.vip")
         if (body != null) b.method(method, body.toString().toRequestBody("application/json".toMediaType()))
         Net.strict.newCall(b.build()).execute().use { r ->
             val text = r.body?.string().orEmpty()
