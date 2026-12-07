@@ -164,6 +164,23 @@ object Tg {
     suspend fun download(fileId: Int): File? =
         client.downloadFile(fileId = fileId, priority = 32, offset = 0, limit = 0, synchronous = false).ok()
 
+    // ---- streaming: read a file while TDLib is still downloading it
+    suspend fun downloadFrom(fileId: Int, offset: Long) {
+        client.downloadFile(fileId = fileId, priority = 32, offset = offset, limit = 0, synchronous = false).ok()
+    }
+
+    suspend fun prefix(fileId: Int, offset: Long): Long =
+        client.getFileDownloadedPrefixSize(fileId = fileId, offset = offset).ok()?.size ?: 0L
+
+    suspend fun readPart(fileId: Int, offset: Long, count: Long): ByteArray? =
+        client.readFilePart(fileId = fileId, offset = offset, count = count).ok()?.data
+
+    /** Frees the space of a big video after watching (it streams again next time). */
+    fun deleteFile(fileId: Int) = scope.launch {
+        client.cancelDownloadFile(fileId = fileId, onlyIfPending = false)
+        client.deleteFile(fileId = fileId)
+    }
+
     fun cancelDownload(fileId: Int) = scope.launch {
         client.cancelDownloadFile(fileId = fileId, onlyIfPending = false)
     }

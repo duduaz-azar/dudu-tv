@@ -301,36 +301,14 @@ fun MessageRow(m: MsgUi, onClick: () -> Unit) {
 @Composable
 fun PlayerScreen(v: VideoRef, onBack: () -> Unit) {
     val ctx = LocalContext.current
-    var file by remember { mutableStateOf<File?>(null) }
-    BackHandler(onBack = onBack)
-
+    // Streams while downloading: playback starts after the first few MB, the rest keeps downloading.
     LaunchedEffect(v.fileId) {
-        launch { Tg.files.collect { if (it.id == v.fileId) file = it } }
-        Tg.download(v.fileId)?.let { file = it }
+        PlayQueue.play(
+            ctx,
+            listOf(PlayItem("tg://file/${v.fileId}?size=${v.sizeBytes}", v.title, progressKey = "tg:${v.fileId}")),
+            0,
+        )
+        onBack()
     }
-    DisposableEffect(v.fileId) {
-        onDispose { if (file?.local?.isDownloadingCompleted != true) Tg.cancelDownload(v.fileId) }
-    }
-
-    val f = file
-    if (f != null && f.local.isDownloadingCompleted) {
-        LaunchedEffect(f.local.path) {
-            PlayQueue.play(ctx, listOf(PlayItem(android.net.Uri.fromFile(java.io.File(f.local.path)).toString(), v.title)), 0)
-            onBack()
-        }
-    } else {
-        val total = f?.let { if (it.size > 0) it.size else it.expectedSize } ?: 0L
-        val done = f?.local?.downloadedSize ?: 0L
-        val pct = if (total > 0) (done * 100 / total).toInt() else 0
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("מוריד את הסרטון… $pct%", color = Yellow, fontSize = 32.sp)
-            Spacer(Modifier.height(16.dp))
-            Box(Modifier.width(600.dp).height(14.dp).background(NavyCard, RoundedCornerShape(7.dp))) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth(pct / 100f).background(Gold, RoundedCornerShape(7.dp)))
-            }
-            Spacer(Modifier.height(12.dp))
-            Text("${fmtSize(done)} / ${fmtSize(total)}", color = TextDim, fontSize = 18.sp)
-            Text("חזור כדי לבטל", color = TextDim, fontSize = 16.sp, modifier = Modifier.padding(top = 24.dp))
-        }
-    }
+    Message("פותח את הסרטון…")
 }
