@@ -124,14 +124,26 @@ object Updater {
         }
     }
 
-    /** Hands the APK to the system installer (works on TVs whose vendors restrict session installs). */
+    /** A downloaded, verified update waiting for the app's screen to be in front. */
+    val pending = MutableStateFlow<Pair<File, String>?>(null)
+
     private fun install(ctx: Context, apk: File, name: String) {
-        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".updates", apk)
+        log("install: $name ready, waiting for the app to be on screen")
+        pending.value = apk to name
+    }
+
+    /**
+     * Called by MainActivity once it is resumed. Launching the installer from the activity (not in the
+     * middle of the app's own start) keeps the dialog on top instead of behind the app.
+     */
+    fun launchInstaller(activity: android.app.Activity, p: Pair<File, String>) {
+        val (apk, name) = p
+        val uri = androidx.core.content.FileProvider.getUriForFile(activity, activity.packageName + ".updates", apk)
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        ctx.startActivity(i)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        activity.startActivity(i)
         log("install: $name handed to the system installer (waiting for the user to press Install)")
-        status.value = "לחץ \"התקן\" בחלון שנפתח כדי לעדכן ל-$name"
+        status.value = "לחץ \"עדכן\" בחלון שנפתח כדי לעדכן ל-$name"
     }
 }
 

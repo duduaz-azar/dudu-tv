@@ -36,6 +36,7 @@ import coil.ImageLoader
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import org.json.JSONObject
 
 class App : Application() {
@@ -60,6 +61,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Look for a newer build on every start (logged to files/update.log).
         lifecycleScope.launch { Updater.check(this@MainActivity) }
+        lifecycleScope.launch {
+            repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                Updater.pending.collect { p ->
+                    if (p != null) {
+                        kotlinx.coroutines.delay(1000) // let the app's opening animation finish first
+                        Updater.pending.value = null
+                        Updater.launchInstaller(this@MainActivity, p)
+                    }
+                }
+            }
+        }
         setContent {
             val d = androidx.compose.ui.platform.LocalDensity.current
             CompositionLocalProvider(
