@@ -84,6 +84,14 @@ object SetupServer {
                 msg = if ((type == "xtream" && (a.server.isBlank() || a.user.isBlank())) || (type == "m3u" && a.url.isBlank()))
                     "חסרים פרטים" else { Store.addAccount(a); "החשבון נוסף. הוא מופיע עכשיו בטלוויזיה." }
             }
+            "/profile/create" -> msg = runCatching {
+                val c = kotlinx.coroutines.runBlocking { Profile.create(form["pin"].orEmpty().trim()) }
+                "נוצר פרופיל גיבוי. הקוד שלך: $c (שמור אותו יחד עם ה-PIN)"
+            }.getOrElse { "יצירת הפרופיל נכשלה: ${it.message}" }
+            "/profile/restore" -> msg = kotlinx.coroutines.runBlocking {
+                Profile.restore(form["code"].orEmpty(), form["pin"].orEmpty().trim())
+            } ?: "הפרופיל שוחזר: כל החשבונות וההגדרות נטענו לטלוויזיה"
+            "/profile/sync" -> msg = runCatching { kotlinx.coroutines.runBlocking { Profile.upload() }; "גובה עכשיו" }.getOrElse { "הגיבוי נכשל: ${it.message}" }
             "/del" -> { q["id"]?.let { Store.removeAccount(it) }; msg = "החשבון נמחק" }
             "/tg" -> {
                 val id = form["apiId"]?.trim()?.toIntOrNull()
@@ -106,6 +114,7 @@ object SetupServer {
         return """
 <h1><span>▶</span> Dudu <b>TV</b> · הגדרות</h1>
 ${if (msg.isNotEmpty()) "<p class=msg>${esc(msg)}</p>" else ""}
+${profileSection()}
 <h2>החשבונות שלי</h2><ul>$accs</ul>
 <h2>הוספת חשבון Xtream</h2>
 <form method=post action='/add'><input type=hidden name=t value='$token'><input type=hidden name=type value=xtream>
@@ -124,6 +133,25 @@ ${if (msg.isNotEmpty()) "<p class=msg>${esc(msg)}</p>" else ""}
 <form method=post action='/tg'><input type=hidden name=t value='$token'>
 <input name=apiId placeholder='api_id' dir=ltr inputmode=numeric><input name=apiHash placeholder='api_hash' dir=ltr autocapitalize=off>
 <button>שמור</button></form>
+"""
+    }
+
+    private fun profileSection(): String {
+        val c = Profile.code.value
+        return if (c != null) """
+<h2>פרופיל גיבוי</h2>
+<p class=msg>הקוד שלך: <b dir=ltr style='font-size:22px;letter-spacing:2px'>${Profile.pretty(c)}</b><br><span class=m>${esc(Profile.status.value)}</span></p>
+<p class=m>כל שינוי נשמר אוטומטית, מוצפן ב-PIN שלך. בטלוויזיה אחרת: הגדרות ← סרוק ← "שחזור פרופיל" עם הקוד וה-PIN.</p>
+<form method=post action='/profile/sync'><input type=hidden name=t value='$token'><button>גבה עכשיו</button></form>
+""" else """
+<h2>פרופיל גיבוי</h2>
+<p class=m>שומר את כל ההגדרות (חשבונות, תיקיות, מועדפים, המשך צפייה, צבעים) מוצפנות בשרת, כדי לשחזר אותן בטלוויזיה אחרת בלי להקליד שוב.</p>
+<form method=post action='/profile/create'><input type=hidden name=t value='$token'>
+<input name=pin placeholder='בחר PIN (4 עד 12 ספרות)' inputmode=numeric dir=ltr required><button>צור פרופיל</button></form>
+<h2>שחזור פרופיל קיים</h2>
+<form method=post action='/profile/restore'><input type=hidden name=t value='$token'>
+<input name=code placeholder='קוד, למשל ABCDE-FGH23' dir=ltr autocapitalize=characters required>
+<input name=pin placeholder='PIN' inputmode=numeric dir=ltr required><button>שחזר</button></form>
 """
     }
 

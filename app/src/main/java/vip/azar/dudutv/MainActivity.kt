@@ -46,6 +46,7 @@ class App : Application() {
         Store.init(this)
         Net.init(this)
         Updater.init(this)
+        Profile.init(this)
         Themes.apply(Store.theme)
         UiScale.value = Store.uiScale
         val crashFile = java.io.File(filesDir, "crash.txt")
@@ -840,6 +841,13 @@ fun SettingsScreen() {
             Spacer(Modifier.height(12.dp))
             Text("בדף אפשר להוסיף חשבון Xtream, רשימת M3U ומפתחות טלגרם.", color = TextDim, fontSize = 15.sp)
             Text("טלגרם: ${if (tg != null) "מוגדר" else "לא מוגדר"}", color = TextDim, fontSize = 15.sp, modifier = Modifier.padding(top = 6.dp))
+            val pc by Profile.code.collectAsState()
+            val ps by Profile.status.collectAsState()
+            Spacer(Modifier.height(10.dp))
+            if (pc != null) {
+                Text("פרופיל גיבוי: ${Profile.pretty(pc!!)}", color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                if (ps.isNotEmpty()) Text(ps, color = TextDim, fontSize = 14.sp)
+            } else Text("אין פרופיל גיבוי. אפשר ליצור או לשחזר אחד בדף שבטלפון.", color = TextDim, fontSize = 15.sp)
         }
     }
 }
