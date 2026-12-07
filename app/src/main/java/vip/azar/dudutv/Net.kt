@@ -517,6 +517,77 @@ object Subs {
         return lang
     }
 
+    // ---- choosing the subtitle that fits this file, and fixing frame-rate drift
+    private val cueRe = Regex("(\\d{1,2}):(\\d{2}):(\\d{2})[,.](\\d{3})")
+
+    private fun lastEndMs(t: String): Long {
+        var last = 0L
+        for (m in cueRe.findAll(t)) {
+            val (h, mi, se, ms) = m.destructured
+            val v = ((h.toLong() * 60 + mi.toLong()) * 60 + se.toLong()) * 1000 + ms.toLong()
+            if (v > last) last = v
+        }
+        return last
+    }
+
+    /** Rewrites every timestamp: t' = t * scale + offsetMs. */
+    fun retime(t: String, scale: Double, offsetMs: Long): String = cueRe.replace(t) { m ->
+        val (h, mi, se, ms) = m.destructured
+        val v = ((h.toLong() * 60 + mi.toLong()) * 60 + se.toLong()) * 1000 + ms.toLong()
+        val n = maxOf(0L, Math.round(v * scale) + offsetMs)
+        val sep = if (m.value.contains(',')) "," else "."
+        "%02d:%02d:%02d%s%03d".format(n / 3600000, n / 60000 % 60, n / 1000 % 60, sep, n % 1000)
+    }
+
+    private suspend fun wizdomTexts(q: Query, max: Int): List<Pair<String, String>> {
+        val imdb = resolveImdb(q) ?: return emptyList()
+        val list = runCatching {
+            JSONArray(Net.text("$WIZDOM/search?action=by_id&imdb=$imdb&season=${q.season}&episode=${q.episode}"))
+        }.getOrNull() ?: return emptyList()
+        return (0 until minOf(list.length(), max)).mapNotNull { i ->
+            val id = list.getJSONObject(i).optString("id")
+            runCatching {
+                var buf = Net.bytes("$WIZDOM/files/sub/$id")
+                if (buf.size > 2 && buf[0] == 0x50.toByte() && buf[1] == 0x4B.toByte()) buf = unzipFirst(buf) ?: return@runCatching null
+                "wizdom_$id" to decode(buf)
+            }.getOrNull()
+        }
+    }
+
+    private suspend fun osTexts(q: Query, lang3: String, max: Int): List<Pair<String, String>> {
+        val imdb = resolveImdb(q) ?: return emptyList()
+        val (type, id) = if (q.kind == "series") "series" to "$imdb:${q.season}:${q.episode}" else "movie" to imdb
+        val list = runCatching { Net.json("https://opensubtitles-v3.strem.io/subtitles/$type/$id.json").optJSONArray("subtitles") }.getOrNull() ?: return emptyList()
+        val codes = setOf(lang3, lang3.take(2), if (lang3 == "heb") "iw" else lang3)
+        return (0 until list.length()).map { list.getJSONObject(it) }.filter { it.optString("lang").lowercase() in codes }.take(max)
+            .mapNotNull { o -> runCatching { "os_${o.optString("id")}" to decode(Net.bytes(o.optString("url"))) }.getOrNull() }
+            .filter { !it.second.trimStart().startsWith("WEBVTT") }
+    }
+
+    /**
+     * Downloads several versions and keeps the one whose length best fits the video
+     * (last line ending around 95% of the running time). A version that runs ~4% long or
+     * short (25 vs 23.976 fps) is rescaled. Returns the UTF-8 text, ready for [retime].
+     */
+    suspend fun best(q: Query, lang: String, durationMs: Long): String? {
+        val cands = (if (lang == "he") wizdomTexts(q, 4) else emptyList()) + osTexts(q, if (lang == "he") "heb" else "eng", 4)
+        if (cands.isEmpty()) return null
+        if (durationMs <= 0) return cands.first().second
+        val fps = 23.976 / 25.0
+        var bestText: String? = null; var bestScore = Double.MAX_VALUE
+        for ((id, t) in cands) {
+            val end = lastEndMs(t).toDouble()
+            if (end <= 0) continue
+            for (scale in listOf(1.0, fps, 1 / fps)) {
+                val r = end * scale / durationMs
+                val score = kotlin.math.abs(r - 0.95) + (if (scale != 1.0) 0.03 else 0.0) + (if (r > 1.01) 1.0 else 0.0)
+                Log.i("Subs", "$lang $id scale=$scale ratio=${"%.3f".format(r)} score=${"%.3f".format(score)}")
+                if (score < bestScore) { bestScore = score; bestText = if (scale == 1.0) t else retime(t, scale, 0) }
+            }
+        }
+        return bestText ?: cands.first().second
+    }
+
     /** Subtitles from the public Stremio OpenSubtitles add-on (no key). lang3: "eng" / "heb". */
     suspend fun openSubs(q: Query, lang3: String, outDir: File): File? {
         val imdb = resolveImdb(q) ?: return null

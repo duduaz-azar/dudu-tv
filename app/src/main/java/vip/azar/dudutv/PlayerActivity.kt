@@ -189,7 +189,7 @@ class PlayerActivity : ComponentActivity() {
     private fun load(fromStart: Boolean = false, urlOverride: String? = null) {
         val it = item
         if (urlOverride == null) triedAlt = false
-        externalSubs = emptyList()
+        subTexts = emptyList(); subOffset = 0; syncMode = false
         subsChecked = false
         audioChecked = false
         http.setDefaultRequestProperties(it.headers)
@@ -235,21 +235,59 @@ class PlayerActivity : ComponentActivity() {
         val q = item.subs ?: return
         val key = item.progressKey
         lifecycleScope.launch {
-            val found = ArrayList<Pair<File, String>>()
-            if (needHe) (runCatching { Subs.hebrew(q, cacheDir) }.getOrNull() ?: runCatching { Subs.openSubs(q, "heb", cacheDir) }.getOrNull())
-                ?.let { found += it to "he" }
-            if (needEn) runCatching { Subs.openSubs(q, "eng", cacheDir) }.getOrNull()?.let { found += it to "en" }
+            val dur = player.duration.takeIf { it > 0 } ?: 0L
+            val found = ArrayList<Pair<String, String>>()
+            if (needHe) runCatching { Subs.best(q, "he", dur) }.getOrNull()?.let { found += "he" to it }
+            if (needEn) runCatching { Subs.best(q, "en", dur) }.getOrNull()?.let { found += "en" to it }
             if (found.isEmpty() || item.progressKey != key) return@launch
-            val pos = player.currentPosition
             subsChecked = true
-            externalSubs = found
-            player.setMediaItem(mediaItem(item.url, found), pos)
-            player.prepare()
-            showOsd(found.joinToString(" · ") { if (it.second == "he") "כתוביות עברית" else "English subtitles" } + " נטענו")
+            subTexts = found
+            subOffset = 0
+            applySubs()
+            showOsd(found.joinToString(" · ") { if (it.first == "he") "כתוביות עברית" else "English subtitles" } + " נטענו · תפריט = סנכרון")
         }
     }
 
-    private var externalSubs: List<Pair<File, String>> = emptyList()
+    /** Original texts of the downloaded subtitles (lang, text); the files are rewritten from these with [subOffset]. */
+    private var subTexts: List<Pair<String, String>> = emptyList()
+    private var subOffset = 0L
+    private var syncMode = false
+
+    private fun applySubs() {
+        if (subTexts.isEmpty()) return
+        val files = subTexts.map { (lang, text) ->
+            val f = File(cacheDir, "sub_${lang}_${item.progressKey.hashCode()}_${subOffset}.srt")
+            f.writeText(if (subOffset == 0L) text else Subs.retime(text, 1.0, subOffset), Charsets.UTF_8)
+            f to lang
+        }
+        val pos = player.currentPosition
+        val playing = player.playWhenReady
+        player.setMediaItem(mediaItem(item.url, files), pos)
+        player.prepare()
+        player.playWhenReady = playing
+    }
+
+    private val applySync = Runnable { applySubs() }
+    private val endSync = Runnable { syncMode = false; showOsd("סנכרון כתוביות: ${fmtOffset()}") }
+
+    private fun fmtOffset() = (if (subOffset >= 0) "+" else "") + "%.1f".format(subOffset / 1000.0) + " שנ׳"
+
+    /** Menu / info key: left = subtitles earlier, right = later, 0.5 s per press. */
+    private fun syncKey(keyCode: Int): Boolean {
+        when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> subOffset -= 500
+            KeyEvent.KEYCODE_DPAD_RIGHT -> subOffset += 500
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
+                handler.removeCallbacks(endSync); endSync.run(); return true
+            }
+            else -> return true
+        }
+        showOsd("סנכרון כתוביות: ${fmtOffset()}   ◀ מוקדם · מאוחר ▶")
+        handler.removeCallbacks(applySync); handler.postDelayed(applySync, 900)
+        handler.removeCallbacks(endSync); handler.postDelayed(endSync, 6000)
+        return true
+    }
+
     private var ccMode = 0 // 0 = Hebrew, 1 = English, 2 = off
 
     /** CC key: Hebrew → English → off. */
@@ -307,6 +345,14 @@ class PlayerActivity : ComponentActivity() {
         val down = event.action == KeyEvent.ACTION_DOWN
         if (item.live) return liveKey(event, down)
         if (event.keyCode == KeyEvent.KEYCODE_CAPTIONS) { if (down) cycleSubs(); return true }
+        if (syncMode) { if (down) syncKey(event.keyCode); return true }
+        if (down && (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_INFO)) {
+            if (subTexts.isEmpty()) { showOsd("אין כתוביות חיצוניות לסנכרן"); return true }
+            syncMode = true; view.hideController()
+            showOsd("סנכרון כתוביות: ${fmtOffset()}   ◀ מוקדם · מאוחר ▶")
+            handler.removeCallbacks(endSync); handler.postDelayed(endSync, 6000)
+            return true
+        }
         if (down && (event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP || event.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT)) {
             if (item.live) zap(1) else if (PlayQueue.index < PlayQueue.items.size - 1) { saveProgress(); PlayQueue.index++; load(fromStart = true) }
             return true
