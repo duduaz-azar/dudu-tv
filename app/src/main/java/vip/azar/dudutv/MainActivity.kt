@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.border
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -113,8 +115,37 @@ object UiState {
     val tabFocus = FocusRequester()
     val catFocus = FocusRequester()
     val searchFocus = FocusRequester()
-    fun open(n: Nav) { stack.add(n) }
-    fun back() { if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) }
+    /** Key of the card that opened each stacked screen, so Back lands on it again. */
+    private val fromKeys = mutableListOf<String?>()
+    var pendingFocus by mutableStateOf<String?>(null)
+    val detailsCache = HashMap<String, Details>()
+    fun open(n: Nav, from: String? = null) { fromKeys.add(from); stack.add(n) }
+    fun back() {
+        if (stack.isEmpty()) return
+        stack.removeAt(stack.lastIndex)
+        pendingFocus = fromKeys.removeLastOrNull()
+    }
+}
+
+/** Puts focus back on this element when Back returns to the screen that holds it. */
+@Composable
+fun Modifier.restoreFocus(key: String): Modifier {
+    if (UiState.pendingFocus != key) return this
+    val fr = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(80)
+        runCatching { fr.requestFocus() }
+        UiState.pendingFocus = null
+    }
+    return this.focusRequester(fr)
+}
+
+/** Default focus for a screen, unless Back is restoring focus to a specific card (with a fallback if that card never shows up). */
+suspend fun defaultFocus(fr: FocusRequester) {
+    kotlinx.coroutines.delay(150)
+    if (UiState.pendingFocus == null) { runCatching { fr.requestFocus() }; return }
+    kotlinx.coroutines.delay(1200)
+    if (UiState.pendingFocus != null) { UiState.pendingFocus = null; runCatching { fr.requestFocus() } }
 }
 
 private val TABS = listOf("שידור חי", "סדרות", "סרטים", "המשך צפייה", "מועדפים", "טלגרם")
@@ -135,19 +166,49 @@ fun DuduApp() {
         return
     }
     val top = UiState.stack.lastOrNull()
+    var askExit by remember { mutableStateOf(false) }
     BackHandler(enabled = top != null) { UiState.back() }
-    when (top) {
-        null -> Home()
-        is Nav.Details -> DetailsScreen(top.item)
-        Nav.Settings -> SettingsScreen()
-        is Nav.Folders -> FoldersScreen(top.accId, top.kind)
-        is Nav.Actor -> ActorScreen(top.person, top.accId)
+    BackHandler(enabled = top == null && !askExit) { askExit = true }
+    // Each screen keeps its saved state (category, scroll, season), so Back returns exactly where you were.
+    val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    holder.SaveableStateProvider(if (top == null) "home" else "${UiState.stack.size}:${top.hashCode()}") {
+        when (top) {
+            null -> Home()
+            is Nav.Details -> DetailsScreen(top.item)
+            Nav.Settings -> SettingsScreen()
+            is Nav.Folders -> FoldersScreen(top.accId, top.kind)
+            is Nav.Actor -> ActorScreen(top.person, top.accId)
+        }
+    }
+    if (askExit) ExitDialog(onExit = { (ctx as? android.app.Activity)?.finish() }, onCancel = { askExit = false })
+}
+
+@Composable
+fun ExitDialog(onExit: () -> Unit, onCancel: () -> Unit) {
+    val stay = remember { FocusRequester() }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onCancel) {
+        Column(
+            Modifier.background(NavyDeep, RoundedCornerShape(18.dp))
+                .border(2.dp, Gold, RoundedCornerShape(18.dp)).padding(horizontal = 44.dp, vertical = 30.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            DuduLogo(30f)
+            Spacer(Modifier.height(14.dp))
+            Text("לצאת מהאפליקציה?", color = TextMain, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(22.dp))
+            Row {
+                TvButton("להישאר", Modifier.focusRequester(stay), onClick = onCancel)
+                Spacer(Modifier.width(14.dp))
+                TvButton("יציאה", onClick = onExit)
+            }
+        }
+        LaunchedEffect(Unit) { kotlinx.coroutines.delay(100); runCatching { stay.requestFocus() } }
     }
 }
 
 @Composable
 fun Home() {
-    LaunchedEffect(Unit) { kotlinx.coroutines.delay(150); runCatching { UiState.tabFocus.requestFocus() } }
+    LaunchedEffect(Unit) { defaultFocus(UiState.tabFocus) }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().background(HeaderBg).padding(horizontal = 24.dp, vertical = 8.dp),
@@ -166,7 +227,7 @@ fun Home() {
                     ) { UiState.tab = i }
                 }
             }
-            TvButton("⚙ הגדרות") { UiState.open(Nav.Settings) }
+            TvButton("⚙ הגדרות", Modifier.restoreFocus("settings")) { UiState.open(Nav.Settings, "settings") }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (UiState.tab) {
@@ -214,13 +275,13 @@ fun LiveTab() {
     val accounts by Store.accounts.collectAsState()
     val favs by Store.favorites.collectAsState()
     val recent by Store.recentLive.collectAsState()
-    var accId by remember { mutableStateOf(Store.selectedLive.ifBlank { (accounts.firstOrNull { it.isXtream } ?: Account.FREE_IL).id }) }
+    var accId by rememberSaveable { mutableStateOf(Store.selectedLive.ifBlank { (accounts.firstOrNull { it.isXtream } ?: Account.FREE_IL).id }) }
     val acc = accounts.firstOrNull { it.id == accId } ?: accounts.first()
     var reload by remember { mutableIntStateOf(0) }
     var data by remember(acc.id) { mutableStateOf<Pair<List<Category>, List<LiveCh>>?>(null) }
     var error by remember(acc.id) { mutableStateOf<String?>(null) }
-    var cat by remember(acc.id) { mutableStateOf("*") }
-    var query by remember { mutableStateOf("") }
+    var cat by rememberSaveable(acc.id) { mutableStateOf("*") }
+    var query by rememberSaveable { mutableStateOf("") }
 
     val fv by Store.foldersVersion.collectAsState()
     LaunchedEffect(acc.id, reload, fv) {
@@ -241,7 +302,7 @@ fun LiveTab() {
         }
     }
     BrowseFrame(entries, cat, { cat = it }, query, { query = it }, "חיפוש ערוץ או תיקייה", toolbar = {
-        TvButton("בחירת תיקיות") { UiState.open(Nav.Folders(acc.id, "live")) }
+        TvButton("בחירת תיקיות", Modifier.restoreFocus("folders:live")) { UiState.open(Nav.Folders(acc.id, "live"), "folders:live") }
         Spacer(Modifier.width(8.dp))
         TvButton("רענן") { data = null; reload++ }
         Spacer(Modifier.width(8.dp))
@@ -298,13 +359,13 @@ fun VodTab(kind: String) {
             "מוסיפים אותו מהטלפון במסך ההגדרות", "פתח הגדרות" to { UiState.open(Nav.Settings) },
         ); return
     }
-    var accId by remember { mutableStateOf(Store.selectedVod.ifBlank { xt.first().id }) }
+    var accId by rememberSaveable { mutableStateOf(Store.selectedVod.ifBlank { xt.first().id }) }
     val acc = xt.firstOrNull { it.id == accId } ?: xt.first()
     var reload by remember { mutableIntStateOf(0) }
     var data by remember(acc.id, kind) { mutableStateOf<Pair<List<Category>, List<VodItem>>?>(null) }
     var error by remember(acc.id, kind) { mutableStateOf<String?>(null) }
-    var cat by remember(acc.id, kind) { mutableStateOf("*") }
-    var query by remember(kind) { mutableStateOf("") }
+    var cat by rememberSaveable(acc.id, kind) { mutableStateOf("*") }
+    var query by rememberSaveable(kind) { mutableStateOf("") }
 
     val fv by Store.foldersVersion.collectAsState()
     LaunchedEffect(acc.id, kind, reload, fv) {
@@ -328,7 +389,7 @@ fun VodTab(kind: String) {
         entries, cat, { cat = it }, query, { query = it },
         if (kind == "movie") "חיפוש סרט או תיקייה" else "חיפוש סדרה או תיקייה",
         toolbar = {
-            TvButton("בחירת תיקיות") { UiState.open(Nav.Folders(acc.id, kind)) }
+            TvButton("בחירת תיקיות", Modifier.restoreFocus("folders:$kind")) { UiState.open(Nav.Folders(acc.id, kind), "folders:$kind") }
             Spacer(Modifier.width(8.dp))
             TvButton("רענן") { data = null; reload++ }
             Spacer(Modifier.width(8.dp))
@@ -363,8 +424,8 @@ fun VodTab(kind: String) {
                 ) {
                     items(shown, key = { it.key }) { item ->
                         val prog = remember(item.key, pv) { movieFraction(item) }
-                        PosterCard(item, prog, favs.containsKey(item.key), onLongClick = { Store.toggleFav(item.key, item.toJson()) }) {
-                            UiState.open(Nav.Details(item))
+                        PosterCard(item, prog, favs.containsKey(item.key), onLongClick = { Store.toggleFav(item.key, item.toJson()) }, modifier = Modifier.restoreFocus(item.key)) {
+                            UiState.open(Nav.Details(item), item.key)
                         }
                     }
                 }
@@ -389,15 +450,15 @@ fun DetailsScreen(item: VodItem) {
     val acc = Store.account(item.acc) ?: run { Message("החשבון של הפריט הזה נמחק"); return }
     val favs by Store.favorites.collectAsState()
     val pv by Store.progressVersion.collectAsState()
-    var d by remember(item.key) { mutableStateOf<Details?>(null) }
+    var d by remember(item.key) { mutableStateOf(UiState.detailsCache[item.key]) }
     var error by remember(item.key) { mutableStateOf<String?>(null) }
-    var season by remember(item.key) { mutableStateOf<Int?>(null) }
+    var season by rememberSaveable(item.key) { mutableStateOf<Int?>(null) }
     val playFocus = remember { FocusRequester() }
     val isSeries = item.kind == "series"
 
     LaunchedEffect(item.key) {
         runCatching { if (isSeries) Xtream.seriesInfo(acc, item.id) else Xtream.movieInfo(acc, item.id) }
-            .onSuccess { d = it }.onFailure { error = it.message ?: "שגיאה" }
+            .onSuccess { d = it; UiState.detailsCache[item.key] = it }.onFailure { error = it.message ?: "שגיאה" }
     }
 
     val info = d
@@ -407,7 +468,7 @@ fun DetailsScreen(item: VodItem) {
     }
     LaunchedEffect(info) {
         if (info != null && season == null) season = lastEp?.first?.season ?: info.seasons.keys.firstOrNull()
-        if (info != null) runCatching { playFocus.requestFocus() }
+        if (info != null) defaultFocus(playFocus)
     }
 
     fun subsQuery(ep: Episode? = null) = Subs.Query(
@@ -537,14 +598,14 @@ fun CastRow(cast: String, accId: String, q: Subs.Query) {
         Text("שחקנים", color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
         LazyRow(state = rowState, horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(4.dp)) {
-            items(list, key = { it.name }) { p -> PersonCard(p) { UiState.open(Nav.Actor(p, accId)) } }
+            items(list, key = { it.name }) { p -> PersonCard(p, Modifier.restoreFocus("p:" + p.name)) { UiState.open(Nav.Actor(p, accId), "p:" + p.name) } }
         }
     }
 }
 
 @Composable
-fun PersonCard(p: Person, onClick: () -> Unit) {
-    TvCard(onClick = onClick, modifier = Modifier.width(104.dp)) {
+fun PersonCard(p: Person, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    TvCard(onClick = onClick, modifier = modifier.width(104.dp)) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(3f / 4f).background(NavyLight), contentAlignment = Alignment.Center) {
                 Text(p.name.split(' ').mapNotNull { it.firstOrNull()?.toString() }.take(2).joinToString(""), color = Muted, fontSize = 22.sp)
@@ -604,7 +665,7 @@ fun ActorScreen(person: Person, accId: String) {
                 Text("זמין לצפייה", color = Yellow, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             }
             items(a, key = { it.key }) { item ->
-                PosterCard(item, null, favs.containsKey(item.key)) { UiState.open(Nav.Details(item)) }
+                PosterCard(item, null, favs.containsKey(item.key), modifier = Modifier.restoreFocus(item.key)) { UiState.open(Nav.Details(item), item.key) }
             }
         }
         if (others.isNotEmpty()) {
@@ -632,8 +693,8 @@ private fun PosterGrid(items: List<VodItem>, progress: (VodItem) -> Float?) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         items(items, key = { it.key }) { item ->
-            PosterCard(item, progress(item), favs.containsKey(item.key), onLongClick = { Store.toggleFav(item.key, item.toJson()) }) {
-                UiState.open(Nav.Details(item))
+            PosterCard(item, progress(item), favs.containsKey(item.key), onLongClick = { Store.toggleFav(item.key, item.toJson()) }, modifier = Modifier.restoreFocus(item.key)) {
+                UiState.open(Nav.Details(item), item.key)
             }
         }
     }

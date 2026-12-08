@@ -266,8 +266,8 @@ fun ProgressBar(fraction: Float, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun PosterCard(item: VodItem, progress: Float?, fav: Boolean, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
-    TvCard(onClick = onClick, onLongClick = onLongClick, modifier = Modifier.fillMaxWidth()) {
+fun PosterCard(item: VodItem, progress: Float?, fav: Boolean, onLongClick: (() -> Unit)? = null, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    TvCard(onClick = onClick, onLongClick = onLongClick, modifier = modifier.fillMaxWidth()) {
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(2f / 3f).background(NavyLight), contentAlignment = Alignment.Center) {
                 Text("▶", color = Muted, fontSize = 24.sp)
