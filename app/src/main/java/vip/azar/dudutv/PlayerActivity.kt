@@ -21,6 +21,7 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -65,6 +66,7 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
     private lateinit var view: PlayerView
     private lateinit var osd: TextView
+    private lateinit var info: TextView
     private lateinit var panel: ListView
     private lateinit var tgStatus: TextView
     private var tgJob: kotlinx.coroutines.Job? = null
@@ -89,7 +91,7 @@ class PlayerActivity : ComponentActivity() {
             .setPreferredAudioLanguages("en")
             .build()
         view = PlayerView(this).apply {
-            this.player = this@PlayerActivity.player
+            this.player = QueuePlayer(this@PlayerActivity.player)
             useController = true
             controllerShowTimeoutMs = 4000
             setShowSubtitleButton(true)
@@ -105,8 +107,18 @@ class PlayerActivity : ComponentActivity() {
             setPadding(40, 20, 40, 20)
             textDirection = TextView.TEXT_DIRECTION_ANY_RTL
         }
+        info = TextView(this).apply {
+            setTextColor(Color.parseColor("#EEF2F8"))
+            setBackgroundColor(Color.parseColor("#D907142A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setLineSpacing(0f, 1.15f)
+            setPadding(44, 22, 44, 22)
+            textDirection = TextView.TEXT_DIRECTION_ANY_RTL
+            visibility = View.GONE
+        }
         val root = FrameLayout(this)
         root.addView(view)
+        root.addView(info, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(48, 40, 48, 0) })
         root.addView(osd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(48, 40, 48, 0) })
         panel = ListView(this).apply {
             setBackgroundColor(Color.parseColor("#E0050E1F"))
@@ -146,6 +158,7 @@ class PlayerActivity : ComponentActivity() {
         root.addView(panel, FrameLayout.LayoutParams((460 * resources.displayMetrics.density).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END))
         setContentView(root)
         if (item.live) view.useController = false
+        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> updateInfo(v == View.VISIBLE) })
 
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -156,7 +169,7 @@ class PlayerActivity : ComponentActivity() {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state != Player.STATE_ENDED || item.live) return
                 saveProgress(done = true)
-                if (PlayQueue.index < PlayQueue.items.size - 1) { PlayQueue.index++; load(fromStart = true) } else finish()
+                if (hasNextEp()) nextEp() else finish()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -214,7 +227,47 @@ class PlayerActivity : ComponentActivity() {
         player.prepare()
         player.playWhenReady = true
         val n = if (it.live && PlayQueue.items.size > 1) "${PlayQueue.index + 1}  " else ""
-        showOsd(n + it.title)
+        if (view.isControllerFullyVisible) updateInfo(true) else showOsd(n + it.title)
+    }
+
+    private fun hasNextEp() = !item.live && PlayQueue.index < PlayQueue.items.size - 1
+    private fun hasPrevEp() = !item.live && PlayQueue.index > 0
+    private fun nextEp() { saveProgress(done = player.duration > 0 && player.currentPosition > player.duration - 120_000); PlayQueue.index++; load(fromStart = true) }
+    private fun prevEp() { saveProgress(); PlayQueue.index--; load(fromStart = true) }
+
+    /** Title + "episode N of M, K left" while the controls are on screen. */
+    private fun updateInfo(visible: Boolean) {
+        if (!visible || item.live) { info.visibility = View.GONE; return }
+        val total = PlayQueue.items.size
+        val left = total - PlayQueue.index - 1
+        info.text = if (total < 2) item.title else item.title + "\n" +
+            "פרק " + (PlayQueue.index + 1) + " מתוך " + total + " · " +
+            (if (left == 0) "זה הפרק האחרון" else if (left == 1) "נשאר עוד פרק אחד" else "נשארו עוד $left פרקים")
+        info.visibility = View.VISIBLE
+        osd.visibility = View.GONE
+    }
+
+    /** Lets the controller's ⏭ / ⏮ buttons move between episodes of the queue (ExoPlayer itself only holds one item). */
+    private inner class QueuePlayer(p: Player) : ForwardingPlayer(p) {
+        override fun isCommandAvailable(command: Int): Boolean = when (command) {
+            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> hasNextEp()
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> hasPrevEp()
+            else -> super.isCommandAvailable(command)
+        }
+        override fun getAvailableCommands(): Player.Commands {
+            val b = super.getAvailableCommands().buildUpon()
+            if (hasNextEp()) b.addAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            else b.removeAll(Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            if (hasPrevEp()) b.add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            return b.build()
+        }
+        override fun hasNextMediaItem() = hasNextEp()
+        override fun hasPreviousMediaItem() = hasPrevEp()
+        override fun seekToNext() { if (hasNextEp()) nextEp() }
+        override fun seekToNextMediaItem() { if (hasNextEp()) nextEp() }
+        override fun seekToPreviousMediaItem() { if (hasPrevEp()) prevEp() }
+        /** ⏮: back to the start of the episode, or to the previous episode if we're in its first few seconds. */
+        override fun seekToPrevious() { if (hasPrevEp() && currentPosition < 5_000) prevEp() else seekTo(0) }
     }
 
     private fun norm(l: String?) = l?.lowercase()?.let {
@@ -404,11 +457,11 @@ class PlayerActivity : ComponentActivity() {
             return true
         }
         if (down && (event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP || event.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT)) {
-            if (item.live) zap(1) else if (PlayQueue.index < PlayQueue.items.size - 1) { saveProgress(); PlayQueue.index++; load(fromStart = true) }
+            if (item.live) zap(1) else if (hasNextEp()) nextEp()
             return true
         }
         if (down && (event.keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN || event.keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS)) {
-            if (item.live) zap(-1) else if (PlayQueue.index > 0) { saveProgress(); PlayQueue.index--; load(fromStart = true) }
+            if (item.live) zap(-1) else if (hasPrevEp()) prevEp()
             return true
         }
         if (down && !view.isControllerFullyVisible) {
