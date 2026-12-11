@@ -941,6 +941,7 @@ fun SettingsScreen() {
                 Text("פרופיל גיבוי: ${Profile.pretty(pc!!)}", color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 if (ps.isNotEmpty()) Text(ps, color = TextDim, fontSize = 14.sp)
             } else Text("אין פרופיל גיבוי. אפשר ליצור או לשחזר אחד בדף שבטלפון.", color = TextDim, fontSize = 15.sp)
+            if (!tv) PhoneProfileForms()
     }
     if (tv) Row(Modifier.fillMaxSize().background(Navy).padding(48.dp)) {
         Column(Modifier.weight(1f), content = main)
@@ -953,6 +954,41 @@ fun SettingsScreen() {
         main()
         Spacer(Modifier.height(28.dp))
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, content = side)
+    }
+}
+
+/**
+ * Phone: create / restore the backup profile right here. Through the browser page the app is in the
+ * background, and Android may cut a background app's network (data saver), so the server can't be reached.
+ */
+@Composable
+private fun PhoneProfileForms() {
+    val scope = rememberCoroutineScope()
+    val pc by Profile.code.collectAsState()
+    var code by remember { mutableStateOf("") }
+    var pin by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(if (pc == null) "פרופיל גיבוי" else "שחזור פרופיל אחר", color = Yellow, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+        SearchField(code, { code = it.uppercase() }, "קוד, למשל ABCDE-FGH23", Modifier.fillMaxWidth())
+        SearchField(pin, { pin = it.filter(Char::isDigit) }, "PIN", Modifier.fillMaxWidth())
+        SettingsRow {
+            TvButton(if (busy) "רגע…" else "שחזר") {
+                if (busy) return@TvButton
+                busy = true
+                scope.launch { msg = Profile.restore(code, pin.trim()) ?: "הפרופיל שוחזר: כל החשבונות וההגדרות נטענו"; busy = false }
+            }
+            if (pc == null) TvButton("צור פרופיל חדש עם ה-PIN") {
+                if (busy) return@TvButton
+                busy = true
+                scope.launch {
+                    msg = runCatching { "נוצר פרופיל. הקוד שלך: " + Profile.create(pin.trim()) }.getOrElse { "יצירת הפרופיל נכשלה: ${it.message}" }
+                    busy = false
+                }
+            }
+        }
+        msg?.let { Text(it, color = TextMain, fontSize = 15.sp) }
     }
 }
 
