@@ -31,7 +31,7 @@ object SetupServer {
                 }
             }
         }
-        return ip()?.let { "http://$it:$PORT/?t=$token" }
+        return (ip() ?: if (!Device.isTv) "127.0.0.1" else null)?.let { "http://$it:$PORT/?t=$token" }
     }
 
     @Synchronized

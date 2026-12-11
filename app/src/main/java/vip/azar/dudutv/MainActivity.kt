@@ -45,6 +45,7 @@ import org.json.JSONObject
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        Device.init(this)
         Store.init(this)
         Net.init(this)
         Updater.init(this)
@@ -81,7 +82,7 @@ class MainActivity : ComponentActivity() {
             val d = androidx.compose.ui.platform.LocalDensity.current
             CompositionLocalProvider(
                 LocalLayoutDirection provides LayoutDirection.Rtl,
-                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 0.91f * UiScale.value, d.fontScale),
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * (if (Device.isTv) 0.91f else 1f) * UiScale.value, d.fontScale),
             ) {
                 Box(Modifier.fillMaxSize().background(Navy)) {
                     DuduApp()

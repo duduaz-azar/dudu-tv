@@ -21,6 +21,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -132,8 +134,11 @@ fun TvCard(
     Surface(
         onClick = onClick,
         onLongClick = onLongClick,
-        modifier = modifier,
         interactionSource = interaction,
+        // TV Surface only reacts to the remote; taps and long-presses make it work on phones too.
+        modifier = modifier.pointerInput(onClick, onLongClick) {
+            detectTapGestures(onTap = { onClick() }, onLongPress = onLongClick?.let { l -> { l() } })
+        },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(radius)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (selected) NavyLight else NavyCard,
@@ -318,6 +323,14 @@ fun PhoneSetupQr(modifier: Modifier = Modifier, size: Int = 260) {
             val img = remember(u) { qrBitmap(u) }
             Image(img, null, Modifier.size(size.dp).background(Color.White, RoundedCornerShape(12.dp)).padding(10.dp))
             Text(u, color = TextDim, fontSize = 15.sp, modifier = Modifier.padding(top = 8.dp))
+            if (!Device.isTv) {
+                // On a phone the page is opened right here instead of scanning the screen.
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                Spacer(Modifier.height(8.dp))
+                TvButton("פתח את דף ההגדרות") {
+                    runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u))) }
+                }
+            }
         }
     }
 }

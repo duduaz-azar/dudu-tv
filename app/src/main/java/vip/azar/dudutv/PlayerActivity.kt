@@ -158,6 +158,16 @@ class PlayerActivity : ComponentActivity() {
         root.addView(panel, FrameLayout.LayoutParams((460 * resources.displayMetrics.density).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END))
         setContentView(root)
         if (item.live) view.useController = false
+        // Phones: tap opens the channel list, swipe up/down changes channel (live only; VOD uses the normal touch controls).
+        val gestures = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: android.view.MotionEvent) = true
+            override fun onSingleTapUp(e: android.view.MotionEvent): Boolean { if (item.live) showPanel(); return item.live }
+            override fun onFling(e1: android.view.MotionEvent?, e2: android.view.MotionEvent, vx: Float, vy: Float): Boolean {
+                if (!item.live || kotlin.math.abs(vy) < kotlin.math.abs(vx)) return false
+                zap(if (vy < 0) 1 else -1); return true
+            }
+        })
+        view.setOnTouchListener { _, ev -> if (item.live) { gestures.onTouchEvent(ev); true } else false }
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> updateInfo(v == View.VISIBLE) })
 
         player.addListener(object : Player.Listener {
