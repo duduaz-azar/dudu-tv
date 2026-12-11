@@ -80,6 +80,8 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (PlayQueue.items.isEmpty()) return finish()
+        requestedOrientation = if (Device.isTv) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         http = OkHttpDataSource.Factory(Net.iptv)
         player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(TgAwareFactory(DefaultDataSource.Factory(this, http))))
@@ -199,6 +201,11 @@ class PlayerActivity : ComponentActivity() {
                 if (needHe || needEn) fetchSubs(needHe, needEn)
             }
         })
+        session = runCatching { androidx.media3.session.MediaSession.Builder(this, player).build() }.getOrNull()
+        player.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: androidx.media3.common.VideoSize) { updatePip() }
+        })
+        updatePip()
         load(fromStart = intent.getBooleanExtra("fromStart", false))
         handler.post(saver)
         view.requestFocus()
@@ -504,6 +511,41 @@ class PlayerActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    // ---------------------------------------------------------------- Floating window (phones)
+    private var session: androidx.media3.session.MediaSession? = null
+    private val pipAllowed get() = !Device.isTv && android.os.Build.VERSION.SDK_INT >= 26 &&
+        packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun pipParams(): android.app.PictureInPictureParams {
+        val vs = player.videoSize
+        val b = android.app.PictureInPictureParams.Builder()
+        if (vs.width > 0 && vs.height > 0) {
+            val r = (vs.width * vs.pixelWidthHeightRatio / vs.height).coerceIn(0.42f, 2.38f)
+            b.setAspectRatio(android.util.Rational((r * 1000).toInt(), 1000))
+        } else b.setAspectRatio(android.util.Rational(16, 9))
+        // Android 12+: Home / app switch while playing turns the video into a floating window by itself.
+        if (android.os.Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(true).setSeamlessResizeEnabled(true)
+        return b.build()
+    }
+
+    private fun updatePip() {
+        if (pipAllowed) runCatching { setPictureInPictureParams(pipParams()) }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Android 8–11: enter the floating window when the user leaves while a video plays.
+        if (pipAllowed && android.os.Build.VERSION.SDK_INT < 31 && player.isPlaying) runCatching { enterPictureInPictureMode(pipParams()) }
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(inPip, newConfig)
+        if (inPip) {
+            view.hideController(); view.useController = false
+            osd.visibility = View.GONE; info.visibility = View.GONE; panel.visibility = View.GONE
+        } else view.useController = !item.live
+    }
+
     override fun onStop() {
         super.onStop()
         if (::player.isInitialized) { saveProgress(); player.pause() }
@@ -511,6 +553,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        session?.release(); session = null
         // Big Telegram videos are streamed again next time; don't let them fill the TV's storage.
         PlayQueue.items.filter { it.url.startsWith("tg://") }.forEach { p ->
             val u = Uri.parse(p.url)

@@ -62,9 +62,31 @@ class App : Application() {
     }
 }
 
+/** Phone held upright (TVs are always landscape). */
+@Composable
+fun isPortrait(): Boolean {
+    val c = androidx.compose.ui.platform.LocalConfiguration.current
+    return c.screenHeightDp > c.screenWidthDp
+}
+
 class MainActivity : ComponentActivity() {
+    private var lastUpdateCheck = 0L
+
+    override fun onResume() {
+        super.onResume()
+        // A phone app can stay open in the background for days: look for updates again when it comes back (at most hourly).
+        val now = System.currentTimeMillis()
+        if (now - lastUpdateCheck > 60 * 60_000L) {
+            if (lastUpdateCheck != 0L) lifecycleScope.launch { Updater.check(this@MainActivity) }
+            lastUpdateCheck = now
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // TV: always landscape. Phone: follows the sensor (and the user's rotation lock).
+        requestedOrientation = if (Device.isTv) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         // Look for a newer build on every start (logged to files/update.log).
         lifecycleScope.launch { Updater.check(this@MainActivity) }
         lifecycleScope.launch {
@@ -256,11 +278,16 @@ fun BrowseFrame(
 ) {
     Row(Modifier.fillMaxSize()) {
         if (entries != null) {
-            CategoryColumn(entries, cat, onCat, firstFocus = UiState.catFocus, leftTo = UiState.searchFocus)
+            CategoryColumn(entries, cat, onCat, firstFocus = UiState.catFocus, leftTo = UiState.searchFocus, width = if (isPortrait()) 140.dp else 210.dp)
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                SearchBox(query, onQuery, placeholder, Modifier.width(340.dp))
+            // Wraps to a second line on a phone held upright instead of cutting the buttons off.
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SearchBox(query, onQuery, placeholder, Modifier.width(if (isPortrait()) 190.dp else 340.dp))
                 Spacer(Modifier.width(10.dp))
                 toolbar()
             }

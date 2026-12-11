@@ -235,10 +235,10 @@ data class CatEntry(val id: String, val name: String, val count: Int)
 @Composable
 fun CategoryColumn(
     cats: List<CatEntry>, selected: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier,
-    firstFocus: FocusRequester? = null, leftTo: FocusRequester? = null,
+    firstFocus: FocusRequester? = null, leftTo: FocusRequester? = null, width: Dp = 210.dp,
 ) {
     LazyColumn(
-        modifier.width(210.dp).fillMaxHeight().background(NavyDeep),
+        modifier.width(width).fillMaxHeight().background(NavyDeep),
         contentPadding = PaddingValues(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         itemsIndexed(cats, key = { _, c -> c.id }) { i, c ->
