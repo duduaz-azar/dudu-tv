@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -59,6 +60,8 @@ fun TelegramTab() {
         is AuthorizationStateReady -> Browser()
         is AuthorizationStateWaitOtherDeviceConfirmation -> QrLogin(s.link)
         is AuthorizationStateWaitPassword -> PasswordLogin(s.passwordHint)
+        is AuthorizationStateWaitPhoneNumber -> if (Device.isTv) Center("מתחבר לטלגרם…") else PhoneLogin()
+        is AuthorizationStateWaitCode -> CodeLogin()
         is AuthorizationStateClosed, is AuthorizationStateLoggingOut -> Center("החיבור נסגר. הפעל מחדש את האפליקציה.")
         else -> Center("מתחבר לטלגרם…")
     }
@@ -83,6 +86,8 @@ fun qrBitmap(text: String, size: Int = 480): ImageBitmap {
 
 @Composable
 fun QrLogin(link: String) {
+    // A phone can't scan its own screen: log in with the number instead (TDLib accepts it from this state too).
+    if (!Device.isTv) { PhoneLogin(); return }
     val img = remember(link) { qrBitmap(link) }
     Row(Modifier.fillMaxSize().padding(64.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -94,12 +99,74 @@ fun QrLogin(link: String) {
     }
 }
 
+/** Full-screen form: big margins on a TV; on a phone small margins and it scrolls (keyboard, small screens). */
+@Composable
+fun FormColumn(content: @Composable ColumnScope.() -> Unit) {
+    if (Device.isTv) Column(Modifier.fillMaxSize().padding(64.dp), verticalArrangement = Arrangement.Center, content = content)
+    else Column(Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(18.dp), content = content)
+}
+
+private val titleSize get() = if (Device.isTv) 36.sp else 24.sp
+private val bodySize get() = if (Device.isTv) 22.sp else 16.sp
+
+@Composable
+private fun tgFieldColors() = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = TextMain, unfocusedTextColor = TextMain,
+    focusedBorderColor = Yellow, unfocusedBorderColor = TextDim,
+    focusedLabelColor = Yellow, unfocusedLabelColor = TextDim,
+)
+
+@Composable
+fun PhoneLogin() {
+    var num by remember { mutableStateOf("") }
+    val err by Tg.lastError.collectAsState()
+    FormColumn {
+        Text("התחברות לטלגרם", color = Yellow, fontSize = titleSize, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        Text("הזן את מספר הטלפון של חשבון הטלגרם, עם קידומת מדינה. טלגרם ישלח קוד לאפליקציית טלגרם.", color = TextMain, fontSize = bodySize)
+        Spacer(Modifier.height(14.dp))
+        OutlinedTextField(
+            value = num, onValueChange = { v -> num = v.filter { it.isDigit() || it == '+' } }, singleLine = true,
+            label = { Text("מספר טלפון, למשל ‎+972501234567") }, colors = tgFieldColors(),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Phone),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        TvButton("שלח קוד") {
+            val n = num.trim().let { if (it.startsWith("0")) "+972" + it.drop(1) else it }
+            Tg.sendPhone(n)
+        }
+        err?.let { Text(it, color = Yellow, fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp)) }
+    }
+}
+
+@Composable
+fun CodeLogin() {
+    var code by remember { mutableStateOf("") }
+    val err by Tg.lastError.collectAsState()
+    FormColumn {
+        Text("קוד אימות", color = Yellow, fontSize = titleSize, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(10.dp))
+        Text("הקוד נשלח להודעה בטלגרם (או ב-SMS). הזן אותו כאן.", color = TextMain, fontSize = bodySize)
+        Spacer(Modifier.height(14.dp))
+        OutlinedTextField(
+            value = code, onValueChange = { v -> code = v.filter { it.isDigit() } }, singleLine = true,
+            label = { Text("קוד") }, colors = tgFieldColors(),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(12.dp))
+        TvButton("התחבר") { Tg.sendCode(code.trim()) }
+        err?.let { Text(it, color = Yellow, fontSize = 16.sp, modifier = Modifier.padding(top = 12.dp)) }
+    }
+}
+
 @Composable
 fun PasswordLogin(hint: String) {
     var pwd by remember { mutableStateOf("") }
     val err by Tg.lastError.collectAsState()
-    Column(Modifier.fillMaxSize().padding(64.dp), verticalArrangement = Arrangement.Center) {
-        Text("אימות דו-שלבי", color = Yellow, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+    FormColumn {
+        Text("אימות דו-שלבי", color = Yellow, fontSize = titleSize, fontWeight = FontWeight.Bold)
         if (hint.isNotBlank()) Text("רמז: $hint", color = TextDim, fontSize = 20.sp)
         Spacer(Modifier.height(24.dp))
         OutlinedTextField(
@@ -109,7 +176,7 @@ fun PasswordLogin(hint: String) {
                 focusedTextColor = TextMain, unfocusedTextColor = TextMain,
                 focusedBorderColor = Yellow, unfocusedBorderColor = TextDim,
             ),
-            modifier = Modifier.width(480.dp),
+            modifier = if (Device.isTv) Modifier.width(480.dp) else Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(16.dp))
         TvButton("התחבר") { Tg.lastError.value = null; Tg.sendPassword(pwd) }
@@ -127,11 +194,11 @@ fun KeysSetup() {
         focusedBorderColor = Yellow, unfocusedBorderColor = TextDim,
         focusedLabelColor = Yellow, unfocusedLabelColor = TextDim,
     )
-    Column(Modifier.fillMaxSize().padding(64.dp), verticalArrangement = Arrangement.Center) {
-        Text("הגדרה ראשונית", color = Yellow, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+    FormColumn {
+        Text("הגדרה ראשונית", color = Yellow, fontSize = titleSize, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Text("בטלפון או במחשב: היכנס ל-my.telegram.org, בחר API development tools, צור אפליקציה, והעתק לכאן את api_id ו-api_hash.",
-            color = TextMain, fontSize = 22.sp)
+            color = TextMain, fontSize = bodySize)
         Text("הכי נוח: סרוק את הקוד עם הטלפון ומלא את המפתחות בדף שנפתח.", color = TextDim, fontSize = 18.sp)
         PhoneSetupQr(Modifier.padding(top = 12.dp), size = 200)
         Spacer(Modifier.height(24.dp))
@@ -140,13 +207,13 @@ fun KeysSetup() {
             label = { Text("api_id") }, colors = fieldColors,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                 keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
-            modifier = Modifier.width(520.dp),
+            modifier = if (Device.isTv) Modifier.width(520.dp) else Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = hash, onValueChange = { hash = it.trim() }, singleLine = true,
             label = { Text("api_hash") }, colors = fieldColors,
-            modifier = Modifier.width(520.dp),
+            modifier = if (Device.isTv) Modifier.width(520.dp) else Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(16.dp))
         TvButton("שמור והמשך") {
@@ -217,10 +284,14 @@ fun Browser() {
         return
     }
 
-    Row(Modifier.fillMaxSize().padding(24.dp)) {
+    // Phone held upright: one pane at a time (chats, then the chat's messages; Back returns to the chats).
+    val single = isPortrait()
+    BackHandler(enabled = single && chat != null) { chat = null; msgs = emptyList() }
+    val tv = Device.isTv
+    Row(Modifier.fillMaxSize().padding(if (tv) 24.dp else 10.dp)) {
         // Chats (right side in RTL)
-        Column(Modifier.weight(0.32f).fillMaxHeight()) {
-            Text(Tg.FOLDER_NAME, color = Yellow, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        if (!single || chat == null) Column(Modifier.weight(if (single) 1f else 0.32f).fillMaxHeight()) {
+            Text(Tg.FOLDER_NAME, color = Yellow, fontSize = if (tv) 30.sp else 22.sp, fontWeight = FontWeight.Bold)
             if (folderMissing) Text("התיקייה לא נמצאה, מוצגים כל הצ'אטים", color = TextDim, fontSize = 16.sp)
             Spacer(Modifier.height(12.dp))
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(6.dp)) {
@@ -233,17 +304,18 @@ fun Browser() {
                             .let { if (i == 0) it.focusRequester(firstChat) else it }
                             .onFocusChanged2 { f = it },
                     ) {
-                        Text(c.title, color = TextMain, fontSize = 22.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(16.dp))
+                        Text(c.title, color = TextMain, fontSize = if (tv) 22.sp else 17.sp, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(if (tv) 16.dp else 12.dp))
                     }
                 }
             }
         }
-        Spacer(Modifier.width(24.dp))
+        if (!single) Spacer(Modifier.width(24.dp))
         // Messages
-        Column(Modifier.weight(0.68f).fillMaxHeight()) {
+        if (!single || chat != null) Column(Modifier.weight(if (single) 1f else 0.68f).fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(chat?.title ?: "בחר צ'אט", color = Yellow, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+                if (single) { TvButton("→") { chat = null; msgs = emptyList() }; Spacer(Modifier.width(8.dp)) }
+                Text(chat?.title ?: "בחר צ'אט", color = Yellow, fontSize = if (tv) 30.sp else 20.sp, fontWeight = FontWeight.Bold,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (chat != null) TvButton(if (videosOnly) "הצג הכל" else "רק סרטונים") { videosOnly = !videosOnly }
             }
@@ -268,12 +340,12 @@ fun MessageRow(m: MsgUi, onClick: () -> Unit) {
     val fg = TextMain
     val dim = TextDim
     TvCard(onClick = onClick, modifier = Modifier.fillMaxWidth().onFocusChanged2 { f = it }) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(if (Device.isTv) 14.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
             m.video?.let { v ->
                 val thumb = remember(v.fileId) {
                     v.mini?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
                 }
-                Box(Modifier.size(width = 160.dp, height = 90.dp).background(Navy, RoundedCornerShape(8.dp)),
+                Box(Modifier.size(width = if (Device.isTv) 160.dp else 112.dp, height = if (Device.isTv) 90.dp else 63.dp).background(Navy, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center) {
                     thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                     Text("▶", color = Yellow, fontSize = 36.sp)
@@ -283,7 +355,7 @@ fun MessageRow(m: MsgUi, onClick: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(
                     m.text.ifBlank { m.video?.title ?: "" },
-                    color = fg, fontSize = 20.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    color = fg, fontSize = if (Device.isTv) 20.sp else 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
                 )
                 val meta = listOfNotNull(
                     fmtDate(m.date),

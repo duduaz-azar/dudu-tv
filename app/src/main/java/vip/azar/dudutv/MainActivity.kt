@@ -528,18 +528,21 @@ fun DetailsScreen(item: VodItem) {
         if (backdrop.isNotBlank()) AsyncImage(
             backdrop, null, Modifier.fillMaxWidth().height(340.dp).alpha(0.3f), contentScale = ContentScale.Crop,
         )
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 40.dp, end = 40.dp, top = 24.dp, bottom = 32.dp)) {
+        val portrait = isPortrait()
+        val side = if (Device.isTv) 40.dp else 14.dp
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = side, end = side, top = 24.dp, bottom = 32.dp)) {
             item {
                 Row {
-                    Box(Modifier.width(170.dp).aspectRatio(2f / 3f).background(NavyLight, RoundedCornerShape(12.dp))) {
+                    Box(Modifier.width(if (portrait) 110.dp else 170.dp).aspectRatio(2f / 3f).background(NavyLight, RoundedCornerShape(12.dp))) {
                         val poster = info?.poster?.ifBlank { null } ?: item.poster
                         if (poster.isNotBlank()) AsyncImage(poster, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     }
-                    Spacer(Modifier.width(24.dp))
+                    Spacer(Modifier.width(if (portrait) 14.dp else 24.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(item.name, color = TextMain, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                        Text(item.name, color = TextMain, fontSize = if (portrait) 21.sp else 26.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             val year = info?.year?.ifBlank { null } ?: item.year
                             if (year.isNotBlank()) Text(year, color = TextDim, fontSize = 17.sp)
                             info?.genre?.takeIf { it.isNotBlank() }?.let { Text(it, color = TextDim, fontSize = 17.sp, maxLines = 1) }
@@ -551,7 +554,7 @@ fun DetailsScreen(item: VodItem) {
                         when {
                             error != null -> Text("לא הצלחתי לטעון פרטים: $error", color = Yellow, fontSize = 17.sp)
                             info == null -> Text("טוען…", color = TextDim, fontSize = 17.sp)
-                            else -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            else -> SettingsRow {
                                 if (!isSeries) {
                                     val p = Store.progress(item.key)?.takeIf { it.pos > 30_000 && (it.dur <= 0 || it.pos < it.dur - 60_000) }
                                     if (p != null) {
@@ -595,13 +598,14 @@ fun DetailsScreen(item: VodItem) {
 @Composable
 fun EpisodeRow(acc: Account, ep: Episode, pv: Int, onClick: () -> Unit) {
     val p = remember(ep.id, pv) { Store.progress("e:${acc.id}:${ep.id}") }
-    TvCard(onClick = onClick, modifier = Modifier.fillMaxWidth(0.8f).padding(vertical = 4.dp), scale = 1.02f) {
+    val tv = Device.isTv
+    TvCard(onClick = onClick, modifier = Modifier.fillMaxWidth(if (tv) 0.8f else 1f).padding(vertical = 4.dp), scale = 1.02f) {
         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.width(176.dp).aspectRatio(16f / 9f).background(NavyLight, RoundedCornerShape(8.dp))) {
+            Box(Modifier.width(if (tv) 176.dp else 116.dp).aspectRatio(16f / 9f).background(NavyLight, RoundedCornerShape(8.dp))) {
                 if (ep.image.isNotBlank()) AsyncImage(ep.image, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 if (p != null && p.dur > 0) ProgressBar(p.pos.toFloat() / p.dur, Modifier.align(Alignment.BottomCenter))
             }
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(if (tv) 16.dp else 10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     "פרק ${ep.num}" + (ep.title.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
@@ -814,10 +818,10 @@ fun FoldersScreen(accId: String, kind: String) {
             .onFailure { error = it.message ?: "שגיאה" }
     }
     val title = when (kind) { "live" -> "שידור חי"; "movie" -> "סרטים"; else -> "סדרות" }
-    Column(Modifier.fillMaxSize().background(Navy).padding(horizontal = 36.dp, vertical = 24.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    val tv = Device.isTv
+    Column(Modifier.fillMaxSize().background(Navy).padding(horizontal = if (tv) 36.dp else 12.dp, vertical = if (tv) 24.dp else 12.dp)) {
+        SettingsRow {
             Text("בחירת תיקיות · $title", color = Yellow, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(16.dp))
             Text("${acc.name} · ${sel.size} נבחרו", color = TextDim, fontSize = 16.sp)
         }
         Text("רק התיקיות המסומנות יורדות לטלוויזיה. שאר התוכן לא נטען בכלל.", color = TextDim, fontSize = 15.sp, modifier = Modifier.padding(vertical = 6.dp))
@@ -827,8 +831,9 @@ fun FoldersScreen(accId: String, kind: String) {
             cats == null -> Message("טוען תיקיות…")
             else -> {
                 val shown = remember(cats, query) { cats.filter { matches(it.name, query) } }
-                Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SearchBox(query, { query = it }, "חיפוש תיקייה", Modifier.width(300.dp))
+                Spacer(Modifier.height(8.dp))
+                SettingsRow {
+                    SearchBox(query, { query = it }, "חיפוש תיקייה", Modifier.width(if (isPortrait()) 200.dp else 300.dp))
                     TvButton("ישראליות בלבד") { sel = cats.filter { Folders.isIsraeli(it.name) }.map { it.id }.toSet() }
                     TvButton("סמן את המוצגות") { sel = sel + shown.map { it.id } }
                     TvButton("נקה את המוצגות") { sel = sel - shown.map { it.id }.toSet() }
@@ -836,8 +841,9 @@ fun FoldersScreen(accId: String, kind: String) {
                         Store.setFolders(acc.id, kind, sel); Xtream.clearMem(); UiState.back()
                     }
                 }
+                Spacer(Modifier.height(8.dp))
                 LazyVerticalGrid(
-                    GridCells.Adaptive(220.dp), Modifier.fillMaxSize(),
+                    GridCells.Adaptive(if (tv) 220.dp else 160.dp), Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -995,7 +1001,7 @@ private fun PhoneProfileForms() {
 /** A row of settings buttons that wraps onto the next line on a narrow screen. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsRow(content: @Composable FlowRowScope.() -> Unit) = FlowRow(
+internal fun SettingsRow(content: @Composable FlowRowScope.() -> Unit) = FlowRow(
     horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
     itemVerticalAlignment = Alignment.CenterVertically, content = content,
 )

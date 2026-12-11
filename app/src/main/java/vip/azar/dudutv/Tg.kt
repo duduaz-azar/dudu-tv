@@ -108,8 +108,9 @@ object Tg {
                 ).ok()
             }
             // On a TV, log in by scanning a QR code with the phone instead of typing a number.
+            // On a phone the QR can't be scanned by the same phone: the UI asks for the number instead.
             is AuthorizationStateWaitPhoneNumber -> {
-                if (client.requestQrCodeAuthentication(otherUserIds = LongArray(0)).ok() == null &&
+                if (Device.isTv && client.requestQrCodeAuthentication(otherUserIds = LongArray(0)).ok() == null &&
                     lastError.value?.contains("API_ID") == true
                 ) {
                     Store.clearTgKeys() // wrong keys: ask again after restart
@@ -117,6 +118,16 @@ object Tg {
             }
             else -> Unit
         }
+    }
+
+    fun sendPhone(number: String) = scope.launch {
+        lastError.value = null
+        client.setAuthenticationPhoneNumber(phoneNumber = number, settings = null).ok()
+    }
+
+    fun sendCode(code: String) = scope.launch {
+        lastError.value = null
+        client.checkAuthenticationCode(code = code).ok()
     }
 
     fun sendPassword(password: String) = scope.launch {
