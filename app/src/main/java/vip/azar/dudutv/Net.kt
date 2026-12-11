@@ -213,6 +213,21 @@ object Xtream {
         "${base(a)}/player_api.php?username=${enc(a.user)}&password=${enc(a.pass)}" +
             (if (action != null) "&action=$action" else "") + extra
 
+    /** "Now / next" programme guide for one live channel (Xtream short EPG; titles come base64-encoded). */
+    fun epgUrl(a: Account, streamId: String) = api(a, "get_short_epg", "&stream_id=$streamId&limit=4")
+
+    data class Prog(val title: String, val start: Long, val end: Long)
+
+    suspend fun epg(url: String): List<Prog> = withContext(Dispatchers.IO) {
+        val body = Net.iptv.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { it.body?.string().orEmpty() }
+        val arr = org.json.JSONObject(body).optJSONArray("epg_listings") ?: return@withContext emptyList()
+        fun b64(s: String) = runCatching { String(android.util.Base64.decode(s, android.util.Base64.DEFAULT), Charsets.UTF_8) }.getOrDefault(s)
+        val now = System.currentTimeMillis() / 1000
+        (0 until arr.length()).map { arr.getJSONObject(it) }.map { o ->
+            Prog(b64(o.optString("title")).trim(), o.optString("start_timestamp").toLongOrNull() ?: 0, o.optString("stop_timestamp").toLongOrNull() ?: 0)
+        }.filter { it.title.isNotBlank() && it.end > now }.sortedBy { it.start }
+    }
+
     fun liveUrl(a: Account, id: String, ext: String) = "${base(a)}/live/${a.user}/${a.pass}/$id.$ext"
     fun movieUrl(a: Account, id: Int, ext: String) = "${base(a)}/movie/${a.user}/${a.pass}/$id.$ext"
     fun episodeUrl(a: Account, id: Int, ext: String) = "${base(a)}/series/${a.user}/${a.pass}/$id.$ext"

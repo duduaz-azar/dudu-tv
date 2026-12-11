@@ -48,6 +48,8 @@ data class PlayItem(
     val subs: Subs.Query? = null,
     val liveKey: String? = null,
     val tg: org.json.JSONObject? = null,
+    /** Xtream short-EPG address for live channels ("what's on now / next"). */
+    val epg: String? = null,
 )
 
 object PlayQueue {
@@ -67,6 +69,8 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var view: PlayerView
     private lateinit var osd: TextView
     private lateinit var info: TextView
+    private lateinit var floatBtn: TextView
+    private var floating = false
     private lateinit var panel: ListView
     private lateinit var tgStatus: TextView
     private var tgJob: kotlinx.coroutines.Job? = null
@@ -80,6 +84,7 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (PlayQueue.items.isEmpty()) return finish()
+        FloatService.stop(this) // a new video replaces the floating one
         requestedOrientation = if (Device.isTv) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         http = OkHttpDataSource.Factory(Net.iptv)
@@ -120,6 +125,16 @@ class PlayerActivity : ComponentActivity() {
         }
         val root = FrameLayout(this)
         root.addView(view)
+        floatBtn = TextView(this).apply {
+            text = "⧉ חלון צף"
+            setTextColor(Color.parseColor("#F2C94C"))
+            setBackgroundColor(Color.parseColor("#D907142A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setPadding(36, 20, 36, 20)
+            visibility = View.GONE
+            setOnClickListener { goFloat() }
+        }
+        root.addView(floatBtn, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply { setMargins(48, 40, 48, 0) })
         root.addView(info, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(48, 40, 48, 0) })
         root.addView(osd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(48, 40, 48, 0) })
         panel = ListView(this).apply {
@@ -136,11 +151,12 @@ class PlayerActivity : ComponentActivity() {
                     val tv = (convertView as? TextView) ?: TextView(this@PlayerActivity).apply {
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
                         setPadding(36, 22, 36, 22)
-                        maxLines = 1
+                        maxLines = 2
                         textDirection = TextView.TEXT_DIRECTION_ANY_RTL
                         gravity = Gravity.START
                     }
-                    tv.text = "${position + 1}   ${PlayQueue.items[position].title}"
+                    val np = nowPlaying[PlayQueue.items[position].url]
+                    tv.text = "${position + 1}   ${PlayQueue.items[position].title}" + (if (!np.isNullOrBlank()) "\n      " + np else "")
                     tv.setTextColor(Color.parseColor(if (position == PlayQueue.index) "#F2C94C" else "#EEF2F8"))
                     return tv
                 }
@@ -245,7 +261,33 @@ class PlayerActivity : ComponentActivity() {
         player.playWhenReady = true
         val n = if (it.live && PlayQueue.items.size > 1) "${PlayQueue.index + 1}  " else ""
         if (view.isControllerFullyVisible) updateInfo(true) else showOsd(n + it.title)
+        if (it.live && it.epg != null) showEpg(it, n)
     }
+
+    /** Live: after the channel name, show what's on now (with time left) and what's next. */
+    private fun showEpg(it: PlayItem, n: String) {
+        val url = it.epg ?: return
+        lifecycleScope.launch {
+            val progs = runCatching { Xtream.epg(url) }.getOrNull().orEmpty()
+            if (item !== it || progs.isEmpty()) return@launch
+            val nowS = System.currentTimeMillis() / 1000
+            val cur = progs.firstOrNull { p -> p.start <= nowS && p.end > nowS }
+            val next = progs.firstOrNull { p -> p.start >= (cur?.end ?: nowS) }
+            nowPlaying[it.url] = cur?.title ?: next?.title.orEmpty()
+            val fmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+            fun t(s: Long) = fmt.format(java.util.Date(s * 1000))
+            val lines = buildList {
+                add(n + it.title)
+                cur?.let { c -> add("עכשיו: " + c.title + "  (" + t(c.start) + "–" + t(c.end) + " · עוד " + ((c.end - nowS) / 60) + " דק׳)") }
+                next?.let { x -> add("בהמשך: " + x.title + "  " + t(x.start)) }
+            }
+            showOsd(lines.joinToString("\n"), 7000)
+            if (panel.visibility == View.VISIBLE) (panel.adapter as BaseAdapter).notifyDataSetChanged()
+        }
+    }
+
+    /** Channel url → title of the programme on now (filled as channels are watched; shown in the channel list). */
+    private val nowPlaying = HashMap<String, String>()
 
     private fun hasNextEp() = !item.live && PlayQueue.index < PlayQueue.items.size - 1
     private fun hasPrevEp() = !item.live && PlayQueue.index > 0
@@ -254,6 +296,7 @@ class PlayerActivity : ComponentActivity() {
 
     /** Title + "episode N of M, K left" while the controls are on screen. */
     private fun updateInfo(visible: Boolean) {
+        floatBtn.visibility = if (visible && !Device.isTv && !isInPip()) View.VISIBLE else View.GONE
         if (!visible || item.live) { info.visibility = View.GONE; return }
         val total = PlayQueue.items.size
         val left = total - PlayQueue.index - 1
@@ -396,11 +439,11 @@ class PlayerActivity : ComponentActivity() {
         Store.saveProgress(key, pos, dur, it.vod, it.epId, it.title, it.tg)
     }
 
-    private fun showOsd(text: String) {
+    private fun showOsd(text: String, ms: Long = 3500) {
         osd.text = text
         osd.visibility = TextView.VISIBLE
         handler.removeCallbacks(hideOsd)
-        handler.postDelayed(hideOsd, 3500)
+        handler.postDelayed(hideOsd, ms)
     }
 
     private val hideOsd = Runnable { osd.visibility = TextView.GONE }
@@ -524,16 +567,39 @@ class PlayerActivity : ComponentActivity() {
             b.setAspectRatio(android.util.Rational((r * 1000).toInt(), 1000))
         } else b.setAspectRatio(android.util.Rational(16, 9))
         // Android 12+: Home / app switch while playing turns the video into a floating window by itself.
-        if (android.os.Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(true).setSeamlessResizeEnabled(true)
+        // (When the free floating window is allowed, Home opens that instead; see onUserLeaveHint.)
+        if (android.os.Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(!FloatService.canFloat(this)).setSeamlessResizeEnabled(true)
         return b.build()
     }
 
     private fun updatePip() {
-        if (pipAllowed) runCatching { setPictureInPictureParams(pipParams()) }
+        if (pipAllowed && ::player.isInitialized) runCatching { setPictureInPictureParams(pipParams()) }
+    }
+
+    private fun isInPip() = android.os.Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode
+
+    /** Phones: continue in the free floating window (any size, over other apps). Asks for the permission once. */
+    private fun goFloat() {
+        if (!FloatService.canFloat(this)) {
+            showOsd("אשר \"הצגה מעל אפליקציות אחרות\" ל-Dudu TV, חזור ולחץ שוב על חלון צף", 7000)
+            FloatService.askPermission(this)
+            return
+        }
+        saveProgress()
+        floating = true
+        player.pause()
+        FloatService.start(this)
+        finish()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updatePip() // the overlay permission may have just been granted
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (!Device.isTv && ::player.isInitialized && FloatService.canFloat(this) && player.isPlaying) { goFloat(); return }
         // Android 8–11: enter the floating window when the user leaves while a video plays.
         if (pipAllowed && android.os.Build.VERSION.SDK_INT < 31 && player.isPlaying) runCatching { enterPictureInPictureMode(pipParams()) }
     }
@@ -542,7 +608,7 @@ class PlayerActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(inPip, newConfig)
         if (inPip) {
             view.hideController(); view.useController = false
-            osd.visibility = View.GONE; info.visibility = View.GONE; panel.visibility = View.GONE
+            osd.visibility = View.GONE; info.visibility = View.GONE; panel.visibility = View.GONE; floatBtn.visibility = View.GONE
         } else view.useController = !item.live
     }
 
@@ -555,7 +621,7 @@ class PlayerActivity : ComponentActivity() {
         super.onDestroy()
         session?.release(); session = null
         // Big Telegram videos are streamed again next time; don't let them fill the TV's storage.
-        PlayQueue.items.filter { it.url.startsWith("tg://") }.forEach { p ->
+        if (!floating) PlayQueue.items.filter { it.url.startsWith("tg://") }.forEach { p ->
             val u = Uri.parse(p.url)
             if ((u.getQueryParameter("size")?.toLongOrNull() ?: 0L) > 300L * 1024 * 1024) u.pathSegments.lastOrNull()?.toIntOrNull()?.let { Tg.deleteFile(it) }
         }

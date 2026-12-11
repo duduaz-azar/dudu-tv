@@ -435,7 +435,10 @@ fun LiveTab() {
                         ChannelTile(
                             ch, favs.containsKey(ch.key),
                             onClick = {
-                                val list = shown.map { PlayItem(it.url, it.name, it.headers, it.altUrl, live = true, liveKey = it.key) }
+                                val list = shown.map {
+                                    val xa = if (acc.isXtream && it.acc == acc.id) acc else null
+                                    PlayItem(it.url, it.name, it.headers, it.altUrl, live = true, liveKey = it.key, epg = xa?.let { a -> Xtream.epgUrl(a, it.id) })
+                                }
                                 PlayQueue.play(ctx, list, shown.indexOf(ch))
                             },
                             onLongClick = { Store.toggleFav(ch.key, JSONObject().put("name", ch.name)) },
