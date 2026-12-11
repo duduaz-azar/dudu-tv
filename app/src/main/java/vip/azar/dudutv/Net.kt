@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,7 +39,29 @@ object Net {
     lateinit var cacheDir: File
 
     /** Normal client for public services (subtitles, metadata, M3U lists). */
+    /**
+     * The phone's own DNS first; if it can't resolve a name (some phones / private-DNS filters fail on
+     * www.azar.vip while Chrome, with its own secure DNS, works), ask Cloudflare / Google over HTTPS instead.
+     */
+    private val fallbackDns: okhttp3.Dns by lazy {
+        val boot = OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).build()
+        val cf = okhttp3.dnsoverhttps.DnsOverHttps.Builder().client(boot)
+            .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
+            .bootstrapDnsHosts(java.net.InetAddress.getByName("1.1.1.1"), java.net.InetAddress.getByName("1.0.0.1")).build()
+        val g = okhttp3.dnsoverhttps.DnsOverHttps.Builder().client(boot)
+            .url("https://dns.google/dns-query".toHttpUrl())
+            .bootstrapDnsHosts(java.net.InetAddress.getByName("8.8.8.8"), java.net.InetAddress.getByName("8.8.4.4")).build()
+        object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<java.net.InetAddress> =
+                runCatching { okhttp3.Dns.SYSTEM.lookup(hostname) }.getOrElse { e ->
+                    android.util.Log.w("DuduDns", "system DNS failed for $hostname: $e, trying DNS over HTTPS")
+                    runCatching { cf.lookup(hostname) }.getOrElse { runCatching { g.lookup(hostname) }.getOrElse { throw e } }
+                }
+        }
+    }
+
     val strict: OkHttpClient = OkHttpClient.Builder()
+        .dns(fallbackDns)
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
         .addInterceptor { c ->
             val r = c.request()
