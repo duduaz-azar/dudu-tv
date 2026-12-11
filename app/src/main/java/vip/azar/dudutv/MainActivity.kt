@@ -19,6 +19,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -233,14 +235,9 @@ fun ExitDialog(onExit: () -> Unit, onCancel: () -> Unit) {
 @Composable
 fun Home() {
     LaunchedEffect(Unit) { defaultFocus(UiState.tabFocus) }
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().background(HeaderBg).padding(horizontal = 24.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DuduLogo(34f)
-            Spacer(Modifier.width(28.dp))
-            LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(4.dp)) {
+    val portrait = isPortrait()
+    val tabs: @Composable (Modifier) -> Unit = { m ->
+            LazyRow(m, horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(4.dp)) {
                 items(TABS.size) { i ->
                     TvButton(
                         TABS[i], selected = UiState.tab == i,
@@ -251,6 +248,23 @@ fun Home() {
                     ) { UiState.tab = i }
                 }
             }
+    }
+    Column(Modifier.fillMaxSize()) {
+        if (portrait) Column(Modifier.fillMaxWidth().background(HeaderBg).padding(horizontal = 10.dp, vertical = 4.dp)) {
+            // Phone held upright: small logo + settings on top, the tabs get the whole width below.
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DuduLogo(24f)
+                Spacer(Modifier.weight(1f))
+                TvButton("⚙", Modifier.restoreFocus("settings")) { UiState.open(Nav.Settings, "settings") }
+            }
+            tabs(Modifier.fillMaxWidth())
+        } else Row(
+            Modifier.fillMaxWidth().background(HeaderBg).padding(horizontal = 24.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DuduLogo(34f)
+            Spacer(Modifier.width(28.dp))
+            tabs(Modifier.weight(1f))
             TvButton("⚙ הגדרות", Modifier.restoreFocus("settings")) { UiState.open(Nav.Settings, "settings") }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -277,9 +291,10 @@ fun BrowseFrame(
     toolbar: @Composable RowScope.() -> Unit,
     content: @Composable () -> Unit,
 ) {
+    if (isPortrait()) { PortraitBrowse(entries, cat, onCat, query, onQuery, placeholder, toolbar, content); return }
     Row(Modifier.fillMaxSize()) {
         if (entries != null) {
-            CategoryColumn(entries, cat, onCat, firstFocus = UiState.catFocus, leftTo = UiState.searchFocus, width = if (isPortrait()) 140.dp else 210.dp)
+            CategoryColumn(entries, cat, onCat, firstFocus = UiState.catFocus, leftTo = UiState.searchFocus)
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
             // Wraps to a second line on a phone held upright instead of cutting the buttons off.
@@ -288,11 +303,68 @@ fun BrowseFrame(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                SearchBox(query, onQuery, placeholder, Modifier.width(if (isPortrait()) 190.dp else 340.dp))
+                SearchBox(query, onQuery, placeholder, Modifier.width(340.dp))
                 Spacer(Modifier.width(10.dp))
                 toolbar()
             }
             Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        }
+    }
+}
+
+/**
+ * Phone held upright: the grid gets the whole width. One slim row with search, ☰ (folders panel) and ⋯ (folder
+ * choice / refresh / accounts, rarely needed). The folders panel slides over the grid from the right; a sideways
+ * swipe shows or hides it, and picking a folder hides it again.
+ */
+@Composable
+private fun PortraitBrowse(
+    entries: List<CatEntry>?, cat: String, onCat: (String) -> Unit,
+    query: String, onQuery: (String) -> Unit, placeholder: String,
+    toolbar: @Composable RowScope.() -> Unit,
+    content: @Composable () -> Unit,
+) {
+    var showCats by rememberSaveable { mutableStateOf(false) }
+    var showTools by rememberSaveable { mutableStateOf(false) }
+    Box(
+        Modifier.fillMaxSize().pointerInput(entries != null) {
+            if (entries == null) return@pointerInput
+            var dx = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { dx = 0f },
+                onDragEnd = { if (kotlin.math.abs(dx) > 80f) showCats = !showCats },
+            ) { _, d -> dx += d }
+        },
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                SearchBox(query, onQuery, placeholder, Modifier.weight(1f))
+                if (entries != null) { Spacer(Modifier.width(6.dp)); TvButton("☰", selected = showCats) { showCats = !showCats } }
+                Spacer(Modifier.width(6.dp))
+                TvButton("⋯", selected = showTools) { showTools = !showTools }
+            }
+            if (showTools) {
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) { toolbar() }
+            }
+            if (entries != null && cat != "*") {
+                // Which folder is shown, since the panel is usually hidden.
+                Text(
+                    entries.firstOrNull { it.id == cat }?.name.orEmpty(), color = Yellow, fontSize = 14.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 14.dp),
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        }
+        if (entries != null) androidx.compose.animation.AnimatedVisibility(
+            showCats, Modifier.align(Alignment.CenterStart).fillMaxHeight(),
+            enter = androidx.compose.animation.slideInHorizontally { it },
+            exit = androidx.compose.animation.slideOutHorizontally { it },
+        ) {
+            CategoryColumn(entries, cat, { onCat(it); showCats = false }, width = 230.dp)
         }
     }
 }
