@@ -69,7 +69,10 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var view: PlayerView
     private lateinit var osd: TextView
     private lateinit var info: TextView
-    private lateinit var floatBtn: TextView
+    private lateinit var tools: android.widget.LinearLayout
+    private var chanBtn: TextView? = null
+    private var liveUi = false
+    private var epgText: String? = null
     private var floating = false
     private lateinit var panel: ListView
     private lateinit var tgStatus: TextView
@@ -124,17 +127,30 @@ class PlayerActivity : ComponentActivity() {
             visibility = View.GONE
         }
         val root = FrameLayout(this)
+        // Black everywhere around the picture (the theme's default background is grey).
+        root.setBackgroundColor(Color.BLACK)
+        view.setBackgroundColor(Color.BLACK)
+        view.setShutterBackgroundColor(Color.BLACK)
+        view.resizeMode = RESIZE_MODES[resizeIdx()]
         root.addView(view)
-        floatBtn = TextView(this).apply {
-            text = "⧉ חלון צף"
+        // Phone buttons over the video (shown with the controls): channel list, picture fit, floating window.
+        fun toolBtn(label: String, onClick: () -> Unit) = TextView(this).apply {
+            text = label
             setTextColor(Color.parseColor("#F2C94C"))
             setBackgroundColor(Color.parseColor("#D907142A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            setPadding(36, 20, 36, 20)
-            visibility = View.GONE
-            setOnClickListener { goFloat() }
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setPadding(32, 18, 32, 18)
+            setOnClickListener { onClick(); bumpLiveUi() }
         }
-        root.addView(floatBtn, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply { setMargins(48, 40, 48, 0) })
+        tools = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            visibility = View.GONE
+            chanBtn = toolBtn("☰ ערוצים") { showPanel() }
+            addView(chanBtn)
+            addView(toolBtn("⛶ התאמת תמונה") { cycleResize() }, android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginStart = 12 })
+            addView(toolBtn("⧉ חלון צף") { goFloat() }, android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginStart = 12 })
+        }
+        root.addView(tools, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply { setMargins(48, 40, 48, 0) })
         root.addView(info, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(48, 40, 48, 0) })
         root.addView(osd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(48, 40, 48, 0) })
         panel = ListView(this).apply {
@@ -176,16 +192,8 @@ class PlayerActivity : ComponentActivity() {
         root.addView(panel, FrameLayout.LayoutParams((460 * resources.displayMetrics.density).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END))
         setContentView(root)
         if (item.live) view.useController = false
-        // Phones: tap opens the channel list, swipe up/down changes channel (live only; VOD uses the normal touch controls).
-        val gestures = android.view.GestureDetector(this, object : android.view.GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: android.view.MotionEvent) = true
-            override fun onSingleTapUp(e: android.view.MotionEvent): Boolean { if (item.live) showPanel(); return item.live }
-            override fun onFling(e1: android.view.MotionEvent?, e2: android.view.MotionEvent, vx: Float, vy: Float): Boolean {
-                if (!item.live || kotlin.math.abs(vy) < kotlin.math.abs(vx)) return false
-                zap(if (vy < 0) 1 else -1); return true
-            }
-        })
-        view.setOnTouchListener { _, ev -> if (item.live) { gestures.onTouchEvent(ev); true } else false }
+        // Phones: right half up/down = volume, left half = brightness. Live: a tap shows the buttons + programme info.
+        view.setOnTouchListener { _, ev -> if (Device.isTv) false else onTouch(ev) }
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> updateInfo(v == View.VISIBLE) })
 
         player.addListener(object : Player.Listener {
@@ -247,6 +255,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun load(fromStart: Boolean = false, urlOverride: String? = null) {
         val it = item
+        if (urlOverride == null) epgText = null
         if (urlOverride == null) triedAlt = false
         subTexts = emptyList(); subOffset = 0; syncMode = false
         subsChecked = false
@@ -268,8 +277,15 @@ class PlayerActivity : ComponentActivity() {
     private fun showEpg(it: PlayItem, n: String) {
         val url = it.epg ?: return
         lifecycleScope.launch {
-            val progs = runCatching { Xtream.epg(url) }.getOrNull().orEmpty()
-            if (item !== it || progs.isEmpty()) return@launch
+            val res = runCatching { Xtream.epg(url) }
+            res.exceptionOrNull()?.let { e -> android.util.Log.w("DuduEpg", "epg failed: $e") }
+            val progs = res.getOrNull().orEmpty()
+            if (item !== it) return@launch
+            if (progs.isEmpty()) {
+                epgText = it.title + "\n" + (if (res.isFailure) "לוח השידורים לא נטען" else "אין לוח שידורים לערוץ הזה")
+                if (liveUi) info.text = epgText
+                return@launch
+            }
             val nowS = System.currentTimeMillis() / 1000
             val cur = progs.firstOrNull { p -> p.start <= nowS && p.end > nowS }
             val next = progs.firstOrNull { p -> p.start >= (cur?.end ?: nowS) }
@@ -281,7 +297,8 @@ class PlayerActivity : ComponentActivity() {
                 cur?.let { c -> add("עכשיו: " + c.title + "  (" + t(c.start) + "–" + t(c.end) + " · עוד " + ((c.end - nowS) / 60) + " דק׳)") }
                 next?.let { x -> add("בהמשך: " + x.title + "  " + t(x.start)) }
             }
-            showOsd(lines.joinToString("\n"), 7000)
+            epgText = lines.joinToString("\n")
+            if (liveUi) info.text = epgText else showOsd(epgText!!, 7000)
             if (panel.visibility == View.VISIBLE) (panel.adapter as BaseAdapter).notifyDataSetChanged()
         }
     }
@@ -295,9 +312,103 @@ class PlayerActivity : ComponentActivity() {
     private fun prevEp() { saveProgress(); PlayQueue.index--; load(fromStart = true) }
 
     /** Title + "episode N of M, K left" while the controls are on screen. */
+    // ---------------------------------------------------------------- Touch (phones)
+    private var swipe = 0 // 0 none, 1 volume, 2 brightness
+    private var downX = 0f
+    private var downY = 0f
+    private var startVal = 0f
+    private val audio by lazy { getSystemService(android.media.AudioManager::class.java) }
+
+    private fun onTouch(e: android.view.MotionEvent): Boolean {
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; swipe = 0; return item.live }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                val dx = e.x - downX
+                val dy = e.y - downY
+                if (swipe == 0 && kotlin.math.abs(dy) > 40 && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.5f) {
+                    swipe = if (downX > view.width / 2f) 1 else 2
+                    startVal = if (swipe == 1) currentVolume() else currentBrightness()
+                    downY = e.y
+                }
+                if (swipe != 0) {
+                    val v = (startVal - (e.y - downY) / (view.height * 0.7f)).coerceIn(0f, 1f)
+                    if (swipe == 1) setVolume(v) else setBrightness(v)
+                    return true
+                }
+                return item.live
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                if (swipe != 0) { swipe = 0; return true }
+                if (item.live && e.actionMasked == android.view.MotionEvent.ACTION_UP) { setLiveUi(!liveUi); return true }
+                return item.live
+            }
+        }
+        return item.live
+    }
+
+    private fun currentVolume(): Float {
+        val max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() / max
+    }
+
+    private fun setVolume(f: Float) {
+        val max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+        audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, Math.round(f * max), 0)
+        showOsd("🔊 עוצמה " + Math.round(f * 100) + "%", 1200)
+    }
+
+    private fun currentBrightness(): Float {
+        val b = window.attributes.screenBrightness
+        if (b >= 0) return b
+        return runCatching { android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f }.getOrDefault(0.5f)
+    }
+
+    private fun setBrightness(f: Float) {
+        window.attributes = window.attributes.apply { screenBrightness = f.coerceAtLeast(0.02f) }
+        showOsd("☀ בהירות " + Math.round(f * 100) + "%", 1200)
+    }
+
+    // ---------------------------------------------------------------- Picture fit
+    private val RESIZE_MODES = intArrayOf(
+        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT,
+        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+        androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL,
+    )
+    private val RESIZE_NAMES = arrayOf("תמונה מלאה (עם פסים שחורים)", "מילוי המסך (חותך קצוות)", "מתיחה לכל המסך")
+    private fun resizeIdx() = getSharedPreferences("player", MODE_PRIVATE).getInt("resize", 0).coerceIn(0, 2)
+
+    private fun cycleResize() {
+        val i = (resizeIdx() + 1) % 3
+        getSharedPreferences("player", MODE_PRIVATE).edit().putInt("resize", i).apply()
+        view.resizeMode = RESIZE_MODES[i]
+        showOsd(RESIZE_NAMES[i], 2000)
+    }
+
+    // ---------------------------------------------------------------- Live overlay (phones)
+    private val hideLiveUi = Runnable { setLiveUi(false) }
+
+    private fun bumpLiveUi() {
+        if (!liveUi) return
+        handler.removeCallbacks(hideLiveUi); handler.postDelayed(hideLiveUi, 6000)
+    }
+
+    private fun setLiveUi(on: Boolean) {
+        liveUi = on && !isInPip()
+        tools.visibility = if (liveUi) View.VISIBLE else View.GONE
+        if (liveUi) {
+            info.text = epgText ?: item.title
+            info.visibility = View.VISIBLE
+            osd.visibility = View.GONE
+            bumpLiveUi()
+        } else info.visibility = View.GONE
+    }
+
     private fun updateInfo(visible: Boolean) {
-        floatBtn.visibility = if (visible && !Device.isTv && !isInPip()) View.VISIBLE else View.GONE
-        if (!visible || item.live) { info.visibility = View.GONE; return }
+        if (!item.live) {
+            tools.visibility = if (visible && !Device.isTv && !isInPip()) View.VISIBLE else View.GONE
+            chanBtn?.visibility = View.GONE
+        }
+        if (!visible || item.live) { if (!item.live) info.visibility = View.GONE; return }
         val total = PlayQueue.items.size
         val left = total - PlayQueue.index - 1
         info.text = if (total < 2) item.title else item.title + "\n" +
@@ -608,7 +719,7 @@ class PlayerActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(inPip, newConfig)
         if (inPip) {
             view.hideController(); view.useController = false
-            osd.visibility = View.GONE; info.visibility = View.GONE; panel.visibility = View.GONE; floatBtn.visibility = View.GONE
+            osd.visibility = View.GONE; info.visibility = View.GONE; panel.visibility = View.GONE; tools.visibility = View.GONE; liveUi = false
         } else view.useController = !item.live
     }
 
