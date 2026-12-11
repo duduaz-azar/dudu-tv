@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -865,14 +866,13 @@ fun SettingsScreen() {
     val ctx = LocalContext.current
     var status by remember { mutableStateOf<String?>(null) }
     var logLines by remember { mutableStateOf(Updater.readLog()) }
-    Row(Modifier.fillMaxSize().background(Navy).padding(48.dp)) {
-        Column(Modifier.weight(1f)) {
+    val tv = Device.isTv
+    val main: @Composable ColumnScope.() -> Unit = {
             Text("הגדרות", color = Yellow, fontSize = 32.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(16.dp))
             Text("חשבונות", color = TextMain, fontSize = 22.sp)
             Spacer(Modifier.height(8.dp))
-            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(4.dp)) {
-                items(accounts, key = { it.id }) { a ->
+            val accountRow: @Composable (Account) -> Unit = { a ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TvCard(onClick = {
                             if (a.isXtream) scope.launch {
@@ -890,22 +890,27 @@ fun SettingsScreen() {
                         }
                         if (a.id != Account.FREE_IL.id) { Spacer(Modifier.width(8.dp)); TvButton("מחק") { Store.removeAccount(a.id) } }
                     }
-                }
+            }
+            // TV: the list scrolls inside the left column. Phone: the whole page scrolls, so the list is a plain column.
+            if (tv) LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(4.dp)) {
+                items(accounts, key = { it.id }) { a -> accountRow(a) }
+            } else Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(4.dp)) {
+                accounts.forEach { a -> key(a.id) { accountRow(a) } }
             }
             status?.let { Text(it, color = Yellow, fontSize = 16.sp, modifier = Modifier.padding(vertical = 8.dp)) }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SettingsRow {
                 TvButton("רענן קטלוגים") { Net.clearCache(); Xtream.clearMem(); M3u.clearMem(); status = "המטמון נוקה. הקטלוגים ייטענו מחדש" }
                 if (tg != null) TvButton("מחק מפתחות טלגרם") { Tg.logOut(); Store.clearTgKeys(); status = "טלגרם נותק" }
                 TvButton("בדוק עדכון") { scope.launch { Updater.check(ctx, manual = true); logLines = Updater.readLog() } }
             }
             Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SettingsRow {
                 Text("ערכת צבעים", color = TextMain, fontSize = 17.sp)
                 TvButton("כחול · זהב", selected = Themes.current == NavyGold) { Store.theme = "navy"; Themes.apply("navy") }
                 TvButton("ירוק · לבן", selected = Themes.current == GreenWhite) { Store.theme = "green"; Themes.apply("green") }
             }
             Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SettingsRow {
                 Text("גודל תצוגה", color = TextMain, fontSize = 17.sp)
                 TvButton("−") { UiScale.set(UiScale.value - 0.05f) }
                 Text("${Math.round(UiScale.value * 100)}%", color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
@@ -921,9 +926,8 @@ fun SettingsScreen() {
                     }
                 }
             }
-        }
-        Spacer(Modifier.width(48.dp))
-        Column(Modifier.width(420.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    }
+    val side: @Composable ColumnScope.() -> Unit = {
             Text("הוספת חשבונות מהטלפון", color = TextMain, fontSize = 22.sp)
             Text("סרוק עם טלפון שמחובר לאותה רשת", color = TextDim, fontSize = 16.sp, modifier = Modifier.padding(top = 6.dp, bottom = 14.dp))
             PhoneSetupQr(size = 300)
@@ -937,6 +941,25 @@ fun SettingsScreen() {
                 Text("פרופיל גיבוי: ${Profile.pretty(pc!!)}", color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 if (ps.isNotEmpty()) Text(ps, color = TextDim, fontSize = 14.sp)
             } else Text("אין פרופיל גיבוי. אפשר ליצור או לשחזר אחד בדף שבטלפון.", color = TextDim, fontSize = 15.sp)
-        }
+    }
+    if (tv) Row(Modifier.fillMaxSize().background(Navy).padding(48.dp)) {
+        Column(Modifier.weight(1f), content = main)
+        Spacer(Modifier.width(48.dp))
+        Column(Modifier.width(420.dp), horizontalAlignment = Alignment.CenterHorizontally, content = side)
+    } else Column(
+        // Phone: one page that scrolls, settings first and the setup page below.
+        Modifier.fillMaxSize().background(Navy).verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(20.dp),
+    ) {
+        main()
+        Spacer(Modifier.height(28.dp))
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, content = side)
     }
 }
+
+/** A row of settings buttons that wraps onto the next line on a narrow screen. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsRow(content: @Composable FlowRowScope.() -> Unit) = FlowRow(
+    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+    itemVerticalAlignment = Alignment.CenterVertically, content = content,
+)
