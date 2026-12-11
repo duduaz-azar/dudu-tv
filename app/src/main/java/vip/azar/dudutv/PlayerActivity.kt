@@ -92,6 +92,8 @@ class PlayerActivity : ComponentActivity() {
             else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         http = OkHttpDataSource.Factory(Net.iptv)
         player = ExoPlayer.Builder(this)
+            // If the phone's hardware decoder can't open a stream, try the next one (e.g. a software decoder) instead of a black picture.
+            .setRenderersFactory(androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true))
             .setMediaSourceFactory(DefaultMediaSourceFactory(TgAwareFactory(DefaultDataSource.Factory(this, http))))
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
@@ -216,6 +218,7 @@ class PlayerActivity : ComponentActivity() {
 
             override fun onTracksChanged(tracks: Tracks) {
                 checkAudio(tracks)
+                checkVideo(tracks)
                 if (subsChecked || item.subs == null || tracks.isEmpty) return
                 subsChecked = true
                 val textLangs = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
@@ -255,7 +258,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun load(fromStart: Boolean = false, urlOverride: String? = null) {
         val it = item
-        if (urlOverride == null) epgText = null
+        if (urlOverride == null) { epgText = null; videoWarned = false }
         if (urlOverride == null) triedAlt = false
         subTexts = emptyList(); subOffset = 0; syncMode = false
         subsChecked = false
@@ -312,6 +315,18 @@ class PlayerActivity : ComponentActivity() {
     private fun prevEp() { saveProgress(); PlayQueue.index--; load(fromStart = true) }
 
     /** Title + "episode N of M, K left" while the controls are on screen. */
+    /** Sound but no picture: the file's video is in a format this device can't decode. Say which, instead of a silent black screen. */
+    private var videoWarned = false
+    private fun checkVideo(tracks: Tracks) {
+        val groups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+        if (groups.isEmpty() || groups.any { it.isSelected } || videoWarned) return
+        videoWarned = true
+        val f = groups.first().getTrackFormat(0)
+        val desc = listOfNotNull(f.sampleMimeType?.substringAfter('/'), f.codecs, if (f.height > 0) "${f.width}×${f.height}" else null).joinToString(" · ")
+        android.util.Log.w("DuduVideo", "no playable video track: $desc")
+        showOsd("המכשיר לא יכול לפענח את הווידאו של הקובץ הזה\n$desc", 12000)
+    }
+
     // ---------------------------------------------------------------- Touch (phones)
     private var swipe = 0 // 0 none, 1 volume, 2 brightness
     private var downX = 0f
