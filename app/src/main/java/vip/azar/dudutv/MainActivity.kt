@@ -999,6 +999,17 @@ fun SettingsScreen() {
                 TvButton("איפוס") { UiScale.set(1f) }
             }
             Spacer(Modifier.height(10.dp))
+            SettingsRow {
+                Text("כתוביות", color = TextMain, fontSize = 17.sp)
+                TvButton("גופן: " + SubStyle.FONTS[SubStyle.font]) { SubStyle.nextFont() }
+                TvButton("−") { SubStyle.setSize(SubStyle.size - 10) }
+                Text("${SubStyle.size}%", color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                TvButton("+") { SubStyle.setSize(SubStyle.size + 10) }
+                TvButton("רקע: " + SubStyle.BACKS[SubStyle.back]) { SubStyle.nextBack() }
+                TvButton("איפוס") { SubStyle.reset() }
+            }
+            SubPreview()
+            Spacer(Modifier.height(10.dp))
             Text("יומן עדכונים · גרסה ${BuildConfig.VERSION_NAME}", color = TextMain, fontSize = 17.sp)
             LazyColumn(Modifier.height(150.dp).fillMaxWidth().background(NavyDeep, RoundedCornerShape(8.dp)).padding(8.dp)) {
                 items(logLines.take(100)) { l ->
@@ -1070,6 +1081,33 @@ private fun PhoneProfileForms() {
             }
         }
         msg?.let { Text(it, color = TextMain, fontSize = 15.sp) }
+    }
+}
+
+/** A sample line drawn the way the player will draw subtitles. */
+@Composable
+private fun SubPreview() {
+    val font = SubStyle.font
+    val back = SubStyle.back
+    val size = SubStyle.size
+    val family = androidx.compose.ui.text.font.FontFamily(SubStyle.typeface(font))
+    Box(
+        Modifier.padding(top = 8.dp).fillMaxWidth().height(80.dp)
+            .background(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFF3A5A40), Color(0xFF6B4F2A), Color(0xFF2A4A6B))), RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        val bg = when (back) { 1 -> Color.Black.copy(alpha = 0.6f); 2 -> Color.Black; else -> Color.Transparent }
+        val shadow = when (back) {
+            0 -> androidx.compose.ui.graphics.Shadow(Color.Black, blurRadius = 6f)
+            3 -> androidx.compose.ui.graphics.Shadow(Color.Black, androidx.compose.ui.geometry.Offset(3f, 3f), 4f)
+            else -> null
+        }
+        Text(
+            "כך ייראו הכתוביות בסרט",
+            color = Color.White, fontFamily = family, fontSize = (17 * size / 100f).sp,
+            style = androidx.compose.ui.text.TextStyle(shadow = shadow),
+            modifier = Modifier.padding(bottom = 8.dp).background(bg).padding(horizontal = 8.dp, vertical = 2.dp),
+        )
     }
 }
 

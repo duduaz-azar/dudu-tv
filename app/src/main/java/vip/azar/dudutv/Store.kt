@@ -109,6 +109,16 @@ object Store {
     var selectedLive: String
         get() = p.getString("selLive", "") .orEmpty()
         set(v) { p.edit().putString("selLive", v).apply() }
+    var subFont: Int
+        get() = p.getInt("subFont", 0)
+        set(v) { p.edit().putInt("subFont", v).apply() }
+    var subSize: Int
+        get() = p.getInt("subSize", 100)
+        set(v) { p.edit().putInt("subSize", v).apply() }
+    var subBack: Int
+        get() = p.getInt("subBack", 1)
+        set(v) { p.edit().putInt("subBack", v).apply() }
+
     var uiScale: Float
         get() = p.getFloat("uiScale", 1f)
         set(v) { p.edit().putFloat("uiScale", v).apply() }

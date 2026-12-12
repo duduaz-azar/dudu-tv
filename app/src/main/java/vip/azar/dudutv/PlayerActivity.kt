@@ -134,6 +134,7 @@ class PlayerActivity : ComponentActivity() {
         view.setBackgroundColor(Color.BLACK)
         view.setShutterBackgroundColor(Color.BLACK)
         view.resizeMode = RESIZE_MODES[resizeIdx()]
+        view.subtitleView?.let { SubStyle.apply(it) }
         root.addView(view)
         // Phone buttons over the video (shown with the controls): channel list, picture fit, floating window.
         fun toolBtn(label: String, onClick: () -> Unit) = TextView(this).apply {
@@ -652,17 +653,23 @@ class PlayerActivity : ComponentActivity() {
         }
         if (down && !view.isControllerFullyVisible) {
             when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> { if (item.live) zap(-1) else view.showController(); return true }
-                KeyEvent.KEYCODE_DPAD_DOWN -> { if (item.live) zap(1) else view.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_UP -> { if (item.live) zap(-1) else showControlsOnPause(); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { if (item.live) zap(1) else showControlsOnPause(); return true }
                 KeyEvent.KEYCODE_DPAD_LEFT -> { if (!item.live) player.seekBack(); view.showController(); return true }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> { if (!item.live) player.seekForward(); view.showController(); return true }
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { view.showController(); view.requestFocus(); return true }
+                // OK while watching: pause, and the controls open with the focus on ⏯ (not on the settings gear).
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { player.pause(); showControlsOnPause(); return true }
             }
         }
         if (down && event.keyCode == KeyEvent.KEYCODE_BACK && view.isControllerFullyVisible) {
             view.hideController(); return true
         }
         return view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+    }
+
+    private fun showControlsOnPause() {
+        view.showController()
+        view.post { view.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause)?.requestFocus() }
     }
 
     /** Live: up/down and CH+/- change channel, OK/left/right open the channel list, back closes it. */
