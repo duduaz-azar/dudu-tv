@@ -50,6 +50,7 @@ class App : Application() {
         super.onCreate()
         Device.init(this)
         Store.init(this)
+        SubStyle.init(this)
         Net.init(this)
         Updater.init(this)
         Profile.init(this)
@@ -998,17 +999,6 @@ fun SettingsScreen() {
                 TvButton("+") { UiScale.set(UiScale.value + 0.05f) }
                 TvButton("איפוס") { UiScale.set(1f) }
             }
-            Spacer(Modifier.height(10.dp))
-            SettingsRow {
-                Text("כתוביות", color = TextMain, fontSize = 17.sp)
-                TvButton("גופן: " + SubStyle.FONTS[SubStyle.font]) { SubStyle.nextFont() }
-                TvButton("−") { SubStyle.changeSize(SubStyle.size - 10) }
-                Text("${SubStyle.size}%", color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                TvButton("+") { SubStyle.changeSize(SubStyle.size + 10) }
-                TvButton("רקע: " + SubStyle.BACKS[SubStyle.back]) { SubStyle.nextBack() }
-                TvButton("איפוס") { SubStyle.reset() }
-            }
-            SubPreview()
             Spacer(Modifier.height(10.dp))
             Text("יומן עדכונים · גרסה ${BuildConfig.VERSION_NAME}", color = TextMain, fontSize = 17.sp)
             LazyColumn(Modifier.height(150.dp).fillMaxWidth().background(NavyDeep, RoundedCornerShape(8.dp)).padding(8.dp)) {

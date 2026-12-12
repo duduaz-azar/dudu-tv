@@ -150,6 +150,7 @@ class PlayerActivity : ComponentActivity() {
             visibility = View.GONE
             chanBtn = toolBtn("☰ ערוצים") { showPanel() }
             addView(chanBtn)
+            addView(toolBtn("Aa כתוביות") { showSubPanel() }, android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginStart = 12 })
             addView(toolBtn("⛶ התאמת תמונה") { cycleResize() }, android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginStart = 12 })
             addView(toolBtn("⧉ חלון צף") { goFloat() }, android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginStart = 12 })
         }
@@ -195,6 +196,16 @@ class PlayerActivity : ComponentActivity() {
         root.addView(panel, FrameLayout.LayoutParams((460 * resources.displayMetrics.density).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END))
         setContentView(root)
         if (item.live) view.useController = false
+        // The controller's CC button opens our subtitle panel (language, font, size, background, sync).
+        view.setShowSubtitleButton(true)
+        view.findViewById<View>(androidx.media3.ui.R.id.exo_subtitle)?.setOnClickListener { showSubPanel() }
+        subPanel = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#F007142A"))
+            setPadding(24, 24, 24, 24)
+            visibility = View.GONE
+        }
+        root.addView(subPanel, FrameLayout.LayoutParams((440 * resources.displayMetrics.density).toInt(), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.END).apply { marginEnd = 40 })
         // Phones: right half up/down = volume, left half = brightness. Live: a tap shows the buttons + programme info.
         view.setOnTouchListener { _, ev -> if (Device.isTv) false else onTouch(ev) }
         view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> updateInfo(v == View.VISIBLE) })
@@ -634,14 +645,11 @@ class PlayerActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         if (item.live) return liveKey(event, down)
-        if (event.keyCode == KeyEvent.KEYCODE_CAPTIONS) { if (down) cycleSubs(); return true }
+        if (subPanel.visibility == View.VISIBLE) { if (down) subPanelKey(event.keyCode); return true }
         if (syncMode) { if (down) syncKey(event.keyCode); return true }
-        if (down && (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_INFO)) {
-            if (subTexts.isEmpty()) { showOsd("אין כתוביות חיצוניות לסנכרן"); return true }
-            syncMode = true; view.hideController()
-            showOsd("סנכרון כתוביות: ${fmtOffset()}   ◀ מוקדם · מאוחר ▶")
-            handler.removeCallbacks(endSync); handler.postDelayed(endSync, 6000)
-            return true
+        // CC / Menu / Info: the subtitle panel.
+        if (down && (event.keyCode == KeyEvent.KEYCODE_CAPTIONS || event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_INFO)) {
+            showSubPanel(); return true
         }
         if (down && (event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP || event.keyCode == KeyEvent.KEYCODE_MEDIA_NEXT)) {
             if (item.live) zap(1) else if (hasNextEp()) nextEp()
@@ -665,6 +673,93 @@ class PlayerActivity : ComponentActivity() {
             view.hideController(); return true
         }
         return view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+    }
+
+    // ---------------------------------------------------------------- Subtitle panel (in the player)
+    private lateinit var subPanel: android.widget.LinearLayout
+    private var subRow = 0
+    private val hideSubPanel = Runnable { closeSubPanel() }
+    private val SUB_ROWS = 6
+
+    private fun showSubPanel() {
+        view.hideController()
+        tools.visibility = View.GONE
+        subRow = 0
+        subPanel.visibility = View.VISIBLE
+        renderSubPanel()
+    }
+
+    private fun closeSubPanel() {
+        handler.removeCallbacks(hideSubPanel)
+        subPanel.visibility = View.GONE
+    }
+
+    private fun subValue(row: Int): Pair<String, String> = when (row) {
+        0 -> "שפה" to when (ccMode) { 0 -> "עברית"; 1 -> "English"; else -> "כבויות" }
+        1 -> "גופן" to SubStyle.FONTS[SubStyle.font]
+        2 -> "גודל" to "${SubStyle.size}%"
+        3 -> "רקע" to SubStyle.BACKS[SubStyle.back]
+        4 -> "סנכרון" to (if (subTexts.isEmpty()) "לא זמין" else fmtOffset())
+        else -> "איפוס עיצוב" to ""
+    }
+
+    /** One row per setting; the selected row is gold. Remote: ▲▼ choose, ◀▶ change, OK/Back close. Touch: tap = next, long-press = previous. */
+    private fun renderSubPanel() {
+        subPanel.removeAllViews()
+        subPanel.addView(TextView(this).apply {
+            text = "כתוביות"
+            setTextColor(Color.parseColor("#F2C94C")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            textDirection = TextView.TEXT_DIRECTION_ANY_RTL; setPadding(16, 0, 16, 14)
+        })
+        for (r in 0 until SUB_ROWS) {
+            val (label, value) = subValue(r)
+            val sel = r == subRow
+            subPanel.addView(TextView(this).apply {
+                text = if (value.isEmpty()) label else "$label:  ◀ $value ▶"
+                if (r == 1) typeface = SubStyle.typeface()
+                setTextColor(if (sel) Color.parseColor("#07142A") else Color.parseColor("#EEF2F8"))
+                setBackgroundColor(if (sel) Color.parseColor("#F2C94C") else Color.TRANSPARENT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+                textDirection = TextView.TEXT_DIRECTION_ANY_RTL
+                setPadding(20, 14, 20, 14)
+                setOnClickListener { subRow = r; changeSub(r, 1) }
+                setOnLongClickListener { subRow = r; changeSub(r, -1); true }
+            })
+        }
+        subPanel.addView(TextView(this).apply {
+            text = "▲▼ בחירה · ◀▶ שינוי · OK סגירה"
+            setTextColor(Color.parseColor("#93A3BD")); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            textDirection = TextView.TEXT_DIRECTION_ANY_RTL; setPadding(16, 14, 16, 0)
+        })
+        handler.removeCallbacks(hideSubPanel); handler.postDelayed(hideSubPanel, 15_000)
+    }
+
+    private fun changeSub(row: Int, step: Int) {
+        when (row) {
+            0 -> { ccMode = Math.floorMod(ccMode + step - 1, 3); cycleSubs() }
+            1 -> SubStyle.nextFont(step)
+            2 -> SubStyle.changeSize(SubStyle.size + 10 * step)
+            3 -> SubStyle.nextBack(step)
+            4 -> if (subTexts.isNotEmpty()) {
+                subOffset += 500L * step
+                handler.removeCallbacks(applySync); handler.postDelayed(applySync, 900)
+            }
+            5 -> SubStyle.reset()
+        }
+        view.subtitleView?.let { SubStyle.apply(it) }
+        renderSubPanel()
+    }
+
+    private fun subPanelKey(code: Int) {
+        // The panel sits on the right; in Hebrew ◀ is "next", so left = +1 and right = -1 reads naturally.
+        when (code) {
+            KeyEvent.KEYCODE_DPAD_UP -> { subRow = Math.floorMod(subRow - 1, SUB_ROWS); renderSubPanel() }
+            KeyEvent.KEYCODE_DPAD_DOWN -> { subRow = Math.floorMod(subRow + 1, SUB_ROWS); renderSubPanel() }
+            KeyEvent.KEYCODE_DPAD_LEFT -> changeSub(subRow, 1)
+            KeyEvent.KEYCODE_DPAD_RIGHT -> changeSub(subRow, -1)
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (subRow == 5) changeSub(5, 1) else closeSubPanel()
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_CAPTIONS, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> closeSubPanel()
+        }
     }
 
     private fun showControlsOnPause() {
