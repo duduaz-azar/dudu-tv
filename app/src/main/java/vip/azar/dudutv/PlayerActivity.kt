@@ -196,6 +196,17 @@ class PlayerActivity : ComponentActivity() {
         root.addView(panel, FrameLayout.LayoutParams((460 * resources.displayMetrics.density).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END))
         setContentView(root)
         if (item.live) view.useController = false
+        skipBtn = TextView(this).apply {
+            setTextColor(Color.parseColor("#07142A"))
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.parseColor("#F2F4F8")); cornerRadius = 10f }
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            setPadding(44, 22, 44, 22)
+            textDirection = TextView.TEXT_DIRECTION_ANY_RTL
+            visibility = View.GONE
+            setOnClickListener { skipAction() }
+        }
+        root.addView(skipBtn, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply { setMargins(60, 0, 60, 150) })
+        handler.post(segTicker)
         // The controller's CC button opens our subtitle panel (language, font, size, background, sync).
         view.setShowSubtitleButton(true)
         view.findViewById<View>(androidx.media3.ui.R.id.exo_subtitle)?.setOnClickListener { showSubPanel() }
@@ -270,7 +281,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun load(fromStart: Boolean = false, urlOverride: String? = null) {
         val it = item
-        if (urlOverride == null) { epgText = null; videoWarned = false }
+        if (urlOverride == null) { epgText = null; videoWarned = false; resetSegments() }
         if (urlOverride == null) triedAlt = false
         subTexts = emptyList(); subOffset = 0; syncMode = false
         subsChecked = false
@@ -646,6 +657,11 @@ class PlayerActivity : ComponentActivity() {
         val down = event.action == KeyEvent.ACTION_DOWN
         if (item.live) return liveKey(event, down)
         if (subPanel.visibility == View.VISIBLE) { if (down) subPanelKey(event.keyCode); return true }
+        // "Skip intro" / "Next episode" on screen: OK presses it, Back dismisses it.
+        if (skipBtn.visibility == View.VISIBLE && !view.isControllerFullyVisible) {
+            if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) { if (down) skipAction(); return true }
+            if (event.keyCode == KeyEvent.KEYCODE_BACK && skipMode == 2) { if (down) dismissNext(); return true }
+        }
         if (syncMode) { if (down) syncKey(event.keyCode); return true }
         // CC / Menu / Info: the subtitle panel.
         if (down && (event.keyCode == KeyEvent.KEYCODE_CAPTIONS || event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_INFO)) {
@@ -674,6 +690,77 @@ class PlayerActivity : ComponentActivity() {
         }
         return view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
     }
+
+    // ---------------------------------------------------------------- Skip intro / next episode (Netflix style)
+    private lateinit var skipBtn: TextView
+    private var seg: Segments.Info? = null
+    private var segAsked = false
+    private var skipMode = 0 // 0 none, 1 skip intro, 2 next episode countdown
+    private var nextDismissed = false
+    private var countdownFrom = 0L
+    private val NEXT_SECONDS = 5
+
+    private fun resetSegments() {
+        seg = null; segAsked = false; skipMode = 0; nextDismissed = false
+        if (::skipBtn.isInitialized) skipBtn.visibility = View.GONE
+    }
+
+    /** Where the credits start: TheIntroDB, else the end of the last subtitle line, else 40 s before the end. */
+    private fun creditsStart(dur: Long): Long {
+        seg?.credits?.let { return it.start }
+        subTexts.firstOrNull()?.second?.let { Segments.lastCueEnd(it) }?.let { e ->
+            val t = e + subOffset + 3000
+            if (t > dur - 8 * 60_000 && t < dur - 5000) return t
+        }
+        return dur - 40_000
+    }
+
+    private val segTicker = object : Runnable {
+        override fun run() {
+            handler.postDelayed(this, 500)
+            if (item.live || !::player.isInitialized) return
+            val dur = player.duration
+            val pos = player.currentPosition
+            if (dur <= 0) return
+            val q = item.subs
+            if (!segAsked && q != null && q.season > 0) {
+                segAsked = true
+                val it = item
+                lifecycleScope.launch { val r = Segments.lookup(q, dur); if (item === it) seg = r }
+            }
+            val intro = seg?.intro
+            val inIntro = intro != null && pos >= intro.start && pos < (intro.end ?: 0L) - 1500
+            val inCredits = hasNextEp() && !nextDismissed && pos >= creditsStart(dur)
+            when {
+                inCredits -> {
+                    if (skipMode != 2) { skipMode = 2; countdownFrom = System.currentTimeMillis() }
+                    val left = NEXT_SECONDS - ((System.currentTimeMillis() - countdownFrom) / 1000).toInt()
+                    if (left <= 0) { skipMode = 0; skipBtn.visibility = View.GONE; nextEp(); return }
+                    val n = PlayQueue.items[PlayQueue.index + 1].title.substringAfter(" · ", "")
+                    skipBtn.text = "▶  הפרק הבא בעוד $left" + (if (n.isNotEmpty()) "\n$n" else "")
+                    skipBtn.visibility = View.VISIBLE
+                }
+                inIntro -> {
+                    skipMode = 1
+                    skipBtn.text = "⏭  דלג על הפתיח"
+                    skipBtn.visibility = View.VISIBLE
+                }
+                else -> { if (skipMode != 0) { skipMode = 0; skipBtn.visibility = View.GONE } }
+            }
+            if (skipBtn.visibility == View.VISIBLE && (isInPip() || subPanel.visibility == View.VISIBLE)) skipBtn.visibility = View.GONE
+        }
+    }
+
+    private fun skipAction() {
+        when (skipMode) {
+            1 -> seg?.intro?.end?.let { player.seekTo(it); showOsd("דילגתי על הפתיח", 1500) }
+            2 -> { skipMode = 0; nextEp() }
+        }
+        skipBtn.visibility = View.GONE
+    }
+
+    /** Back during the countdown: stay and watch the credits. */
+    private fun dismissNext() { nextDismissed = true; skipMode = 0; skipBtn.visibility = View.GONE }
 
     // ---------------------------------------------------------------- Subtitle panel (in the player)
     private lateinit var subPanel: android.widget.LinearLayout
