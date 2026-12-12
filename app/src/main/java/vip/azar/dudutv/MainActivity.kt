@@ -1002,9 +1002,9 @@ fun SettingsScreen() {
             SettingsRow {
                 Text("כתוביות", color = TextMain, fontSize = 17.sp)
                 TvButton("גופן: " + SubStyle.FONTS[SubStyle.font]) { SubStyle.nextFont() }
-                TvButton("−") { SubStyle.setSize(SubStyle.size - 10) }
+                TvButton("−") { SubStyle.changeSize(SubStyle.size - 10) }
                 Text("${SubStyle.size}%", color = Yellow, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                TvButton("+") { SubStyle.setSize(SubStyle.size + 10) }
+                TvButton("+") { SubStyle.changeSize(SubStyle.size + 10) }
                 TvButton("רקע: " + SubStyle.BACKS[SubStyle.back]) { SubStyle.nextBack() }
                 TvButton("איפוס") { SubStyle.reset() }
             }

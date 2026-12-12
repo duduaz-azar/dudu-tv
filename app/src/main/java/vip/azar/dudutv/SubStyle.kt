@@ -24,7 +24,7 @@ object SubStyle {
 
     fun nextFont() { font = (font + 1) % FONTS.size; Store.subFont = font }
     fun nextBack() { back = (back + 1) % BACKS.size; Store.subBack = back }
-    fun setSize(v: Int) { size = v.coerceIn(MIN_SIZE, MAX_SIZE); Store.subSize = size }
+    fun changeSize(v: Int) { size = v.coerceIn(MIN_SIZE, MAX_SIZE); Store.subSize = size }
     fun reset() { font = 0; back = 1; size = 100; Store.subFont = 0; Store.subBack = 1; Store.subSize = 100 }
 
     fun typeface(i: Int = font): Typeface = when (i) {
