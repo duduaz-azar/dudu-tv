@@ -175,7 +175,6 @@ object Profile {
         // reload everything from the restored settings
         Store.init(app)
         Themes.apply(Store.theme)
-        ThemeLock.init()
         UiScale.value = Store.uiScale
         Xtream.clearMem(); M3u.clearMem(); Net.clearCache()
         Tg.keysChanged()

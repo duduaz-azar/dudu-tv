@@ -61,7 +61,6 @@ class App : Application() {
         Updater.init(this)
         Profile.init(this)
         Themes.apply(Store.theme)
-        ThemeLock.init()
         UiScale.value = Store.uiScale
         val crashFile = java.io.File(filesDir, "crash.txt")
         val prev = Thread.getDefaultUncaughtExceptionHandler()
@@ -248,6 +247,7 @@ fun DuduApp() {
                 is Nav.Actor -> ActorScreen(top.person, top.accId)
             }
         }
+        FireworksOverlay()
     }
     if (askExit) ExitDialog(onExit = { (ctx as? android.app.Activity)?.finish() }, onCancel = { askExit = false })
 }
@@ -1058,12 +1058,6 @@ fun SettingsScreen() {
                 TvButton("רענן קטלוגים") { Net.clearCache(); Xtream.clearMem(); M3u.clearMem(); status = "המטמון נוקה. הקטלוגים ייטענו מחדש" }
                 if (tg != null) TvButton("מחק מפתחות טלגרם") { Tg.logOut(); Store.clearTgKeys(); status = "טלגרם נותק" }
                 TvButton("בדוק עדכון") { scope.launch { Updater.check(ctx, manual = true); logLines = Updater.readLog() } }
-            }
-            Spacer(Modifier.height(10.dp))
-            if (ThemeLock.unlocked) SettingsRow {
-                Text("ערכת צבעים", color = TextMain, fontSize = 17.sp)
-                TvButton("כחול · זהב", selected = Themes.current == NavyGold) { Store.theme = "navy"; Themes.apply("navy") }
-                TvButton("ירוק · לבן", selected = Themes.current == GreenWhite) { Store.theme = "green"; Themes.apply("green") }
             }
             Spacer(Modifier.height(10.dp))
             SettingsRow {

@@ -94,28 +94,30 @@ val Muted: Color get() = Themes.current.muted
 val LogoScript = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(R.font.yellowtail))
 val LogoTech = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(R.font.michroma))
 
-/** The theme switch is a surprise: hidden until the logo gets 3 presses in a row (again to hide it). */
+/**
+ * The surprise: 3 presses in a row on the logo switch blue/gold ⇄ green/white, with fireworks.
+ * There is no theme option in Settings.
+ */
 object ThemeLock {
-    var unlocked by mutableStateOf(false)
     private val taps = ArrayDeque<Long>()
-    fun init() { unlocked = Store.themesUnlocked }
-    /** Returns the new state when this press completes the 3-press code, else null. */
-    fun tap(): Boolean? {
+    /** True when this press completed the code (the theme was switched). */
+    fun tap(): Boolean {
         val now = android.os.SystemClock.uptimeMillis()
         taps.addLast(now)
         while (taps.size > 3) taps.removeFirst()
-        if (taps.size < 3 || now - taps.first() > 1500) return null
+        if (taps.size < 3 || now - taps.first() > 1500) return false
         taps.clear()
-        unlocked = !unlocked
-        Store.themesUnlocked = unlocked
-        return unlocked
+        val next = if (Themes.current == GreenWhite) "navy" else "green"
+        Store.theme = next
+        Themes.apply(next)
+        Fireworks.launch()
+        return true
     }
 }
 
-/** The header logo: focusable, and the key to the hidden theme switch. Nothing tells you so. */
+/** The header logo: focusable, and the key to the theme surprise. Nothing tells you so. */
 @Composable
 fun SecretLogo(size: Float) {
-    val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var focused by remember { mutableStateOf(false) }
     val flick = remember { androidx.compose.animation.core.Animatable(1f) }
@@ -123,14 +125,11 @@ fun SecretLogo(size: Float) {
         Modifier
             .onFocusChanged { focused = it.isFocused }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                val on = ThemeLock.tap() ?: return@clickable
+                if (!ThemeLock.tap()) return@clickable
                 scope.launch {
                     // neon flicker
                     repeat(3) { flick.snapTo(0.25f); kotlinx.coroutines.delay(70); flick.snapTo(1f); kotlinx.coroutines.delay(60) }
                 }
-                android.widget.Toast.makeText(
-                    ctx, if (on) "🎨 הפתעה! בהגדרות נפתחה \"ערכת צבעים\"" else "ערכת הצבעים הוסתרה שוב", android.widget.Toast.LENGTH_LONG,
-                ).show()
             }
             .graphicsLayer { alpha = flick.value; val s = if (focused) 1.06f else 1f; scaleX = s; scaleY = s },
     ) { DuduLogo(size, bright = focused) }
