@@ -1,0 +1,66 @@
+name: Dudu TV
+# Android TV app. Every build on main is published to the site, and the app
+# checks /api/app/dudutv/latest on every start and updates itself.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      code: ${{ steps.ver.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+      - id: ver
+        # Builds 101-138 came from the azar-vip repo; this repo continues from 141 so TVs keep updating.
+        run: echo "code=$((GITHUB_RUN_NUMBER + 140))" >> "$GITHUB_OUTPUT"
+      - name: Build
+        run: |
+          set -o pipefail
+          gradle --no-daemon :app:assembleRelease -Pdudu.versionCode=${{ steps.ver.outputs.code }} 2>&1 | tee build.log
+      - name: Report compile errors as annotations
+        if: failure()
+        run: |
+          grep -E "^e: |What went wrong" -A2 build.log | head -40 | sed 's/^/::error::/' || true
+      - run: cp app/build/outputs/apk/release/*.apk "DuduTV-1.0.${{ steps.ver.outputs.code }}.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dudu-tv
+          path: DuduTV-*.apk
+
+  # Puts the build on the site (/api/app/dudutv/latest + /app/dudutv.apk) from the origin's own runner.
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, X64, azar-origin]
+    timeout-minutes: 10
+    steps:
+      # The origin runner keeps its workspace between runs: start from an empty folder.
+      - run: rm -rf apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: dudu-tv
+          path: apk
+      - name: Publish for in-app updates
+        run: |
+          set -eu
+          code="${{ needs.build.outputs.code }}"
+          cp "apk/DuduTV-1.0.${code}.apk" apk/dudutv.apk
+          sha="$(sha256sum apk/dudutv.apk | cut -d' ' -f1)"
+          size="$(stat -c%s apk/dudutv.apk)"
+          printf '{"versionCode":%s,"versionName":"1.0.%s","sha256":"%s","size":%s,"published":"%s"}\n' \
+            "$code" "$code" "$sha" "$size" "$(date -u +%FT%TZ)" > apk/latest.json
+          # the APK first, then the description that points to it
+          docker run --rm --user 0 -v azar_events:/data -v "$PWD/apk:/in:ro" node:24-alpine sh -c \
+            'mkdir -p /data/app/dudutv && cp /in/dudutv.apk /data/app/dudutv/dudutv.apk.tmp && mv /data/app/dudutv/dudutv.apk.tmp /data/app/dudutv/dudutv.apk && cp /in/latest.json /data/app/dudutv/latest.json.tmp && mv /data/app/dudutv/latest.json.tmp /data/app/dudutv/latest.json && chown -R 1000:1000 /data/app'
+          curl -sf --cacert /opt/azar/origin.crt --resolve www.azar.vip:443:127.0.0.1 https://www.azar.vip/api/app/dudutv/latest || echo "::warning::the site does not answer /api/app/dudutv/latest yet (it will after the next site deploy)"
