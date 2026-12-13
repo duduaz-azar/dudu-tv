@@ -8,7 +8,7 @@ Dudu TV is a player only. It ships with **no accounts, channels or content**: ev
 
 **Live TV**
 - A channel guide: logo, cleaned-up channel name (country prefix and quality tags such as RAW / HEVC shown as chips), what's on now with a progress bar (Xtream short EPG).
-- A live preview of the focused channel (muted). It is released before the full-screen player starts, so single-connection accounts keep working.
+- A live preview of the focused channel, with sound. It is released before the full-screen player starts, so single-connection accounts keep working.
 - Categories, search across channels and categories, favourites (long press), recently watched, channel up/down zapping in the player.
 - Choose which provider folders to download at all; a built-in list of free Israeli channels (iptv-org).
 

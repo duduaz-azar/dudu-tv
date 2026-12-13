@@ -125,7 +125,7 @@ fun LiveGuide(
     val player = remember {
         if (!withPreview) null else ExoPlayer.Builder(ctx)
             .setRenderersFactory(androidx.media3.exoplayer.DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))
-            .build().apply { volume = 0f }
+            .build()
     }
     fun stopPreview() { player?.run { stop(); clearMediaItems() }; previewOn = null }
     DisposableEffect(player) { onDispose { player?.release() } }
