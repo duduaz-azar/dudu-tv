@@ -122,6 +122,10 @@ object Store {
     var uiScale: Float
         get() = p.getFloat("uiScale", 1f)
         set(v) { p.edit().putFloat("uiScale", v).apply() }
+    /** Hidden surprise: the theme switch appears in Settings only after 3 quick presses on the logo. */
+    var themesUnlocked: Boolean
+        get() = p.getBoolean("themesUnlocked", false)
+        set(v) { p.edit().putBoolean("themesUnlocked", v).apply() }
     var theme: String
         get() = p.getString("theme", "navy").orEmpty()
         set(v) { p.edit().putString("theme", v).apply() }

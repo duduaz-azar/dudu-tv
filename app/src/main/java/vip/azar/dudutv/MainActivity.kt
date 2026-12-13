@@ -24,6 +24,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -36,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import coil.Coil
 import coil.ImageLoader
@@ -55,6 +61,7 @@ class App : Application() {
         Updater.init(this)
         Profile.init(this)
         Themes.apply(Store.theme)
+        ThemeLock.init()
         UiScale.value = Store.uiScale
         val crashFile = java.io.File(filesDir, "crash.txt")
         val prev = Thread.getDefaultUncaughtExceptionHandler()
@@ -146,7 +153,27 @@ object UiState {
     private val fromKeys = mutableListOf<String?>()
     var pendingFocus by mutableStateOf<String?>(null)
     val detailsCache = HashMap<String, Details>()
-    fun open(n: Nav, from: String? = null) { fromKeys.add(from); stack.add(n) }
+    /** Snapshot of the screen on show, taken when a title opens (the gold scan reveals the details over it). */
+    var snapper: (suspend () -> androidx.compose.ui.graphics.ImageBitmap)? = null
+    var appScope: kotlinx.coroutines.CoroutineScope? = null
+    var revealFrom by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+    private var opening = false
+    fun open(n: Nav, from: String? = null) {
+        val snap = snapper
+        val sc = appScope
+        if (n is Nav.Details && snap != null && sc != null) {
+            if (opening) return
+            opening = true
+            sc.launch {
+                revealFrom = runCatching { snap() }.getOrNull()
+                push(n, from)
+                opening = false
+            }
+            return
+        }
+        push(n, from)
+    }
+    private fun push(n: Nav, from: String?) { fromKeys.add(from); stack.add(n) }
     fun back() {
         if (stack.isEmpty()) return
         stack.removeAt(stack.lastIndex)
@@ -198,13 +225,28 @@ fun DuduApp() {
     BackHandler(enabled = top == null && !askExit) { askExit = true }
     // Each screen keeps its saved state (category, scroll, season), so Back returns exactly where you were.
     val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-    holder.SaveableStateProvider(if (top == null) "home" else "${UiState.stack.size}:${top.hashCode()}") {
-        when (top) {
-            null -> Home()
-            is Nav.Details -> DetailsScreen(top.item)
-            Nav.Settings -> SettingsScreen()
-            is Nav.Folders -> FoldersScreen(top.accId, top.kind)
-            is Nav.Actor -> ActorScreen(top.person, top.accId)
+    // Everything is drawn through one layer, so opening a title can snapshot the screen it leaves.
+    val appLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val appScope = rememberCoroutineScope()
+    DisposableEffect(Unit) {
+        UiState.snapper = { appLayer.toImageBitmap() }
+        UiState.appScope = appScope
+        onDispose { UiState.snapper = null; UiState.appScope = null }
+    }
+    Box(
+        Modifier.fillMaxSize().drawWithContent {
+            appLayer.record { this@drawWithContent.drawContent() }
+            drawLayer(appLayer)
+        },
+    ) {
+        holder.SaveableStateProvider(if (top == null) "home" else "${UiState.stack.size}:${top.hashCode()}") {
+            when (top) {
+                null -> Home()
+                is Nav.Details -> ScanReveal(UiState.revealFrom, onDone = { UiState.revealFrom = null }) { DetailsScreen(top.item) }
+                Nav.Settings -> SettingsScreen()
+                is Nav.Folders -> FoldersScreen(top.accId, top.kind)
+                is Nav.Actor -> ActorScreen(top.person, top.accId)
+            }
         }
     }
     if (askExit) ExitDialog(onExit = { (ctx as? android.app.Activity)?.finish() }, onCancel = { askExit = false })
@@ -254,7 +296,7 @@ fun Home() {
         if (portrait) Column(Modifier.fillMaxWidth().background(HeaderBg).padding(horizontal = 10.dp, vertical = 4.dp)) {
             // Phone held upright: small logo + settings on top, the tabs get the whole width below.
             Row(verticalAlignment = Alignment.CenterVertically) {
-                DuduLogo(24f)
+                SecretLogo(24f)
                 Spacer(Modifier.weight(1f))
                 TvButton("⚙", Modifier.restoreFocus("settings")) { UiState.open(Nav.Settings, "settings") }
             }
@@ -263,7 +305,7 @@ fun Home() {
             Modifier.fillMaxWidth().background(HeaderBg).padding(horizontal = 24.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            DuduLogo(34f)
+            SecretLogo(34f)
             Spacer(Modifier.width(28.dp))
             tabs(Modifier.weight(1f))
             TvButton("⚙ הגדרות", Modifier.restoreFocus("settings")) { UiState.open(Nav.Settings, "settings") }
@@ -374,6 +416,7 @@ private fun PortraitBrowse(
 @Composable
 fun LiveTab() {
     val ctx = LocalContext.current
+    val liveScope = rememberCoroutineScope()
     val accounts by Store.accounts.collectAsState()
     val favs by Store.favorites.collectAsState()
     val recent by Store.recentLive.collectAsState()
@@ -427,25 +470,19 @@ fun LiveTab() {
                     }
                 }
                 if (shown.isEmpty()) Message(if (cat == "fav") "אין ערוצים במועדפים" else "לא נמצאו ערוצים", if (cat == "fav") "לחיצה ארוכה על ערוץ מוסיפה אותו למועדפים" else null)
-                else LazyVerticalGrid(
-                    GridCells.Adaptive(124.dp), Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(shown, key = { it.key }) { ch ->
-                        ChannelTile(
-                            ch, favs.containsKey(ch.key),
-                            onClick = {
-                                val list = shown.map {
-                                    val xa = if (acc.isXtream && it.acc == acc.id) acc else null
-                                    PlayItem(it.url, it.name, it.headers, it.altUrl, live = true, liveKey = it.key, epg = xa?.let { a -> Xtream.epgUrl(a, it.id) })
-                                }
-                                PlayQueue.play(ctx, list, shown.indexOf(ch))
-                            },
-                            onLongClick = { Store.toggleFav(ch.key, JSONObject().put("name", ch.name)) },
-                        )
-                    }
-                }
+                else LiveGuide(
+                    shown, favs,
+                    epgUrl = { ch -> if (acc.isXtream && ch.acc == acc.id) Xtream.epgUrl(acc, ch.id) else null },
+                    onPlay = { ch ->
+                        val list = shown.map {
+                            val xa = if (acc.isXtream && it.acc == acc.id) acc else null
+                            PlayItem(it.url, it.name, it.headers, it.altUrl, live = true, liveKey = it.key, epg = xa?.let { a -> Xtream.epgUrl(a, it.id) })
+                        }
+                        // The preview's connection was just closed; give the server a moment before the player connects.
+                        liveScope.launch { kotlinx.coroutines.delay(300); PlayQueue.play(ctx, list, shown.indexOf(ch)) }
+                    },
+                    onFav = { ch -> Store.toggleFav(ch.key, JSONObject().put("name", ch.name)) },
+                )
             }
         }
     }
@@ -560,6 +597,16 @@ fun DetailsScreen(item: VodItem) {
     var season by rememberSaveable(item.key) { mutableStateOf<Int?>(null) }
     val playFocus = remember { FocusRequester() }
     val isSeries = item.kind == "series"
+    // Gold scan (mockup B): poster slides in with a glint, the title tightens into place.
+    val openAnim = LocalOpenAnim.current
+    val appear = remember { androidx.compose.animation.core.Animatable(if (openAnim) 0f else 1f) }
+    val glint = remember { androidx.compose.animation.core.Animatable(if (openAnim) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (openAnim) {
+            launch { kotlinx.coroutines.delay(60); appear.animateTo(1f, androidx.compose.animation.core.tween(360, easing = PopEasing)) }
+            launch { kotlinx.coroutines.delay(300); glint.animateTo(1f, androidx.compose.animation.core.tween(380)) }
+        }
+    }
 
     LaunchedEffect(item.key) {
         runCatching { if (isSeries) Xtream.seriesInfo(acc, item.id) else Xtream.movieInfo(acc, item.id) }
@@ -609,13 +656,40 @@ fun DetailsScreen(item: VodItem) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = side, end = side, top = 24.dp, bottom = 32.dp)) {
             item {
                 Row {
-                    Box(Modifier.width(if (portrait) 110.dp else 170.dp).aspectRatio(2f / 3f).background(NavyLight, RoundedCornerShape(12.dp))) {
+                    Box(
+                        Modifier.width(if (portrait) 110.dp else 170.dp).aspectRatio(2f / 3f)
+                            .graphicsLayer {
+                                val a = appear.value
+                                translationX = 70.dp.toPx() * (1f - a)
+                                scaleX = 0.9f + 0.1f * a; scaleY = scaleX
+                                rotationZ = 2f * (1f - a)
+                                alpha = a
+                            }
+                            .background(NavyLight, RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .drawWithContent {
+                                drawContent()
+                                val g = glint.value
+                                if (g in 0.001f..0.999f) {
+                                    // A soft light band passes over the poster once.
+                                    val w = size.width * 0.35f
+                                    val x = size.width * 1.4f - g * size.width * 1.8f
+                                    rotate(-20f, androidx.compose.ui.geometry.Offset(x, size.height / 2)) {
+                                        drawRect(Color.White.copy(alpha = 0.28f), androidx.compose.ui.geometry.Offset(x - w / 2, -size.height), androidx.compose.ui.geometry.Size(w, size.height * 3))
+                                    }
+                                }
+                            },
+                    ) {
                         val poster = info?.poster?.ifBlank { null } ?: item.poster
                         if (poster.isNotBlank()) AsyncImage(poster, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     }
                     Spacer(Modifier.width(if (portrait) 14.dp else 24.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(item.name, color = TextMain, fontSize = if (portrait) 21.sp else 26.sp, fontWeight = FontWeight.Bold)
+                    Column(Modifier.weight(1f).graphicsLayer { translationX = -36.dp.toPx() * (1f - appear.value); alpha = 0.2f + 0.8f * appear.value }) {
+                        Text(
+                            item.name, color = TextMain, fontSize = if (portrait) 21.sp else 26.sp, fontWeight = FontWeight.Bold,
+                            letterSpacing = (0.45f * (1f - appear.value)).em,
+                            modifier = Modifier.graphicsLayer { alpha = appear.value },
+                        )
                         Spacer(Modifier.height(4.dp))
                         @OptIn(ExperimentalLayoutApi::class)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -986,7 +1060,7 @@ fun SettingsScreen() {
                 TvButton("בדוק עדכון") { scope.launch { Updater.check(ctx, manual = true); logLines = Updater.readLog() } }
             }
             Spacer(Modifier.height(10.dp))
-            SettingsRow {
+            if (ThemeLock.unlocked) SettingsRow {
                 Text("ערכת צבעים", color = TextMain, fontSize = 17.sp)
                 TvButton("כחול · זהב", selected = Themes.current == NavyGold) { Store.theme = "navy"; Themes.apply("navy") }
                 TvButton("ירוק · לבן", selected = Themes.current == GreenWhite) { Store.theme = "green"; Themes.apply("green") }

@@ -21,6 +21,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
@@ -91,9 +94,51 @@ val Muted: Color get() = Themes.current.muted
 val LogoScript = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(R.font.yellowtail))
 val LogoTech = androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.font.Font(R.font.michroma))
 
+/** The theme switch is a surprise: hidden until the logo gets 3 presses in a row (again to hide it). */
+object ThemeLock {
+    var unlocked by mutableStateOf(false)
+    private val taps = ArrayDeque<Long>()
+    fun init() { unlocked = Store.themesUnlocked }
+    /** Returns the new state when this press completes the 3-press code, else null. */
+    fun tap(): Boolean? {
+        val now = android.os.SystemClock.uptimeMillis()
+        taps.addLast(now)
+        while (taps.size > 3) taps.removeFirst()
+        if (taps.size < 3 || now - taps.first() > 1500) return null
+        taps.clear()
+        unlocked = !unlocked
+        Store.themesUnlocked = unlocked
+        return unlocked
+    }
+}
+
+/** The header logo: focusable, and the key to the hidden theme switch. Nothing tells you so. */
+@Composable
+fun SecretLogo(size: Float) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var focused by remember { mutableStateOf(false) }
+    val flick = remember { androidx.compose.animation.core.Animatable(1f) }
+    Box(
+        Modifier
+            .onFocusChanged { focused = it.isFocused }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                val on = ThemeLock.tap() ?: return@clickable
+                scope.launch {
+                    // neon flicker
+                    repeat(3) { flick.snapTo(0.25f); kotlinx.coroutines.delay(70); flick.snapTo(1f); kotlinx.coroutines.delay(60) }
+                }
+                android.widget.Toast.makeText(
+                    ctx, if (on) "🎨 הפתעה! בהגדרות נפתחה \"ערכת צבעים\"" else "ערכת הצבעים הוסתרה שוב", android.widget.Toast.LENGTH_LONG,
+                ).show()
+            }
+            .graphicsLayer { alpha = flick.value; val s = if (focused) 1.06f else 1f; scaleX = s; scaleY = s },
+    ) { DuduLogo(size, bright = focused) }
+}
+
 /** Logo B: "Dudu" in neon script + "TV" in a tech frame. */
 @Composable
-fun DuduLogo(size: Float = 34f) {
+fun DuduLogo(size: Float = 34f, bright: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
         CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -101,7 +146,7 @@ fun DuduLogo(size: Float = 34f) {
                     "Dudu", fontFamily = LogoScript, fontSize = size.sp,
                     color = if (Themes.current.isLight) OnHeader else Yellow,
                     style = androidx.compose.ui.text.TextStyle(
-                        shadow = androidx.compose.ui.graphics.Shadow(if (Themes.current.isLight) Color(0x66000000) else Gold, blurRadius = 18f),
+                        shadow = androidx.compose.ui.graphics.Shadow(if (Themes.current.isLight) Color(0x66000000) else Gold, blurRadius = if (bright) 34f else 18f),
                     ),
                 )
                 Spacer(Modifier.width((size / 4).dp))
