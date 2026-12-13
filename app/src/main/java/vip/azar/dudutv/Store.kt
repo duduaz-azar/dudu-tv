@@ -67,6 +67,7 @@ object Store {
     val progressVersion = MutableStateFlow(0)
     val tgKeys = MutableStateFlow<Pair<Int, String>?>(null)
     val recentLive = MutableStateFlow<List<String>>(emptyList())
+    val sites = MutableStateFlow<List<Site>>(emptyList())
 
     private val progress = HashMap<String, JSONObject>()
 
@@ -76,6 +77,7 @@ object Store {
         favorites.value = parseObj(p.getString("favs", "{}"))
         recentLive.value = p.getString("recentLive", "").orEmpty().split('\n').filter { it.isNotBlank() }
         progress.putAll(parseObj(p.getString("progress", "{}")))
+        sites.value = parseArr(p.getString("sites", "[]")).map { Site.from(it) }.filter { it.url.isNotBlank() }
         val id = p.getInt("tgApiId", 0)
         val hash = p.getString("tgApiHash", "").orEmpty()
         tgKeys.value = if (id != 0 && hash.isNotBlank()) id to hash else null
@@ -211,5 +213,22 @@ object Store {
     fun clearTgKeys() {
         p.edit().remove("tgApiId").remove("tgApiHash").apply()
         tgKeys.value = null
+    }
+
+    // ---- web sites (added by the user; none are built in)
+    /** Adds a site, or renames it if the address is already there. Null when the address isn't valid. */
+    fun addSite(name: String, raw: String): Site? {
+        val url = Site.normalize(raw) ?: return null
+        val old = sites.value.firstOrNull { it.url.equals(url, ignoreCase = true) }
+        val s = Site(old?.id ?: UUID.randomUUID().toString().take(8), "", url).let { it.copy(name = name.trim().ifBlank { old?.name ?: it.host }) }
+        saveSites(if (old != null) sites.value.map { if (it.id == old.id) s else it } else sites.value + s)
+        return s
+    }
+
+    fun removeSite(id: String) = saveSites(sites.value.filter { it.id != id })
+
+    private fun saveSites(list: List<Site>) {
+        p.edit().putString("sites", JSONArray(list.map { it.toJson() }).toString()).apply()
+        sites.value = list
     }
 }

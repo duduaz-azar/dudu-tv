@@ -92,6 +92,9 @@ object SetupServer {
                 Profile.restore(form["code"].orEmpty(), form["pin"].orEmpty().trim())
             } ?: "הפרופיל שוחזר: כל החשבונות וההגדרות נטענו לטלוויזיה"
             "/profile/sync" -> msg = runCatching { kotlinx.coroutines.runBlocking { Profile.upload() }; "גובה עכשיו" }.getOrElse { "הגיבוי נכשל: ${it.message}" }
+            "/site/add" -> msg = if (Store.addSite(form["name"].orEmpty(), form["url"].orEmpty()) != null)
+                "האתר נוסף. הוא מופיע עכשיו בלשונית אתרים." else "כתובת לא תקינה"
+            "/site/del" -> { q["id"]?.let { Store.removeSite(it) }; msg = "האתר נמחק" }
             "/del" -> { q["id"]?.let { Store.removeAccount(it) }; msg = "החשבון נמחק" }
             "/tg" -> {
                 val id = form["apiId"]?.trim()?.toIntOrNull()
@@ -110,6 +113,10 @@ object SetupServer {
             "<li><b>${esc(a.name)}</b> <span class=m>${if (a.isXtream) "Xtream · " + esc(a.user) else "M3U"}</span>" +
                 " <a href='/del?t=$token&id=${esc(a.id)}' onclick=\"return confirm('למחוק?')\">מחק</a></li>"
         }.ifBlank { "<li class=m>אין עדיין חשבונות</li>" }
+        val sites = Store.sites.value.joinToString("") { s ->
+            "<li><b>${esc(s.name)}</b> <span class=m dir=ltr>${esc(s.host)}</span>" +
+                " <a href='/site/del?t=$token&id=${esc(s.id)}' onclick=\"return confirm('למחוק?')\">מחק</a></li>"
+        }.ifBlank { "<li class=m>אין עדיין אתרים</li>" }
         val tg = if (Store.tgKeys.value != null) "מוגדר ✓" else "לא מוגדר"
         return """
 <h1><span>▶</span> Dudu <b>TV</b> · הגדרות</h1>
@@ -127,6 +134,10 @@ ${profileSection()}
 <form method=post action='/add'><input type=hidden name=t value='$token'><input type=hidden name=type value=m3u>
 <input name=name placeholder='שם'><input name=url placeholder='https://.../list.m3u' dir=ltr required>
 <button>הוסף</button></form>
+<h2>אתרים</h2><ul>$sites</ul>
+<form method=post action='/site/add'><input type=hidden name=t value='$token'>
+<input name=name placeholder='שם (לא חובה)'><input name=url placeholder='example.com' dir=ltr autocapitalize=off required>
+<button>הוסף אתר</button></form>
 <h2>טלגרם <span class=m>($tg)</span></h2>
 <p class=m>1. היכנס עם מספר הטלפון שלך, ובחר API development tools.<br>2. צור אפליקציה (השם לא משנה) והעתק לכאן את api_id ואת api_hash.</p>
 <a class=btn href='https://my.telegram.org/apps' target=_blank rel=noopener>פתח את my.telegram.org</a>

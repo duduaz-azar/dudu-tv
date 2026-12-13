@@ -138,6 +138,7 @@ sealed interface Nav {
     data object Settings : Nav
     data class Folders(val accId: String, val kind: String) : Nav
     data class Actor(val person: Person, val accId: String) : Nav
+    data class Site(val site: vip.azar.dudutv.Site) : Nav
 }
 
 object UiState {
@@ -201,7 +202,7 @@ suspend fun defaultFocus(fr: FocusRequester) {
     if (UiState.pendingFocus != null) { UiState.pendingFocus = null; runCatching { fr.requestFocus() } }
 }
 
-private val TABS = listOf("שידור חי", "סדרות", "סרטים", "המשך צפייה", "מועדפים", "טלגרם")
+private val TABS = listOf("שידור חי", "סדרות", "סרטים", "המשך צפייה", "מועדפים", "טלגרם", "אתרים")
 
 @Composable
 fun DuduApp() {
@@ -245,6 +246,7 @@ fun DuduApp() {
                 Nav.Settings -> SettingsScreen()
                 is Nav.Folders -> FoldersScreen(top.accId, top.kind)
                 is Nav.Actor -> ActorScreen(top.person, top.accId)
+                is Nav.Site -> SiteScreen(top.site)
             }
         }
         FireworksOverlay()
@@ -317,7 +319,8 @@ fun Home() {
                 2 -> VodTab("movie")
                 3 -> ContinueTab()
                 4 -> FavoritesTab()
-                else -> TelegramTab()
+                5 -> TelegramTab()
+                else -> SitesTab()
             }
         }
     }
