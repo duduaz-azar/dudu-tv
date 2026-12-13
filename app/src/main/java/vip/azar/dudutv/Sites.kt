@@ -235,8 +235,8 @@ class SiteBrowser(ctx: Context, startUrl: String) {
                 if (!down) touch(MotionEvent.ACTION_UP)
                 return true
             }
-            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> { if (down) scroll(0, -root.height * 0.8f); return true }
-            KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> { if (down) scroll(0, root.height * 0.8f); return true }
+            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> { if (down) scroll(0f, -root.height * 0.8f); return true }
+            KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> { if (down) scroll(0f, root.height * 0.8f); return true }
         }
         return false
     }
@@ -288,7 +288,7 @@ class SiteBrowser(ctx: Context, startUrl: String) {
         init { isFocusable = false; isClickable = false }
         override fun onTouchEvent(event: MotionEvent?) = false
         override fun onDraw(c: Canvas) {
-            val r = (if (pressed) 9 else 12) * d
+            val r = (if (pressed) 9f else 12f) * d
             c.drawCircle(x0, y0, r, fill)
             c.drawCircle(x0, y0, r, ring)
         }
