@@ -274,21 +274,21 @@ class SiteBrowser(ctx: Context, startUrl: String) {
         ev.source = InputDevice.SOURCE_TOUCHSCREEN
         target.dispatchTouchEvent(ev)
         ev.recycle()
-        pointer.pressed = action == MotionEvent.ACTION_DOWN
+        pointer.held = action == MotionEvent.ACTION_DOWN
         pointer.invalidate()
     }
 
     private class PointerView(ctx: Context) : View(ctx) {
         var x0 = 0f
         var y0 = 0f
-        var pressed = false
+        var held = false
         private val d = ctx.resources.displayMetrics.density
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD4A537.toInt() }
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF07142A.toInt(); style = Paint.Style.STROKE; strokeWidth = 3 * d }
         init { isFocusable = false; isClickable = false }
         override fun onTouchEvent(event: MotionEvent?) = false
         override fun onDraw(c: Canvas) {
-            val r = (if (pressed) 9f else 12f) * d
+            val r = (if (held) 9f else 12f) * d
             c.drawCircle(x0, y0, r, fill)
             c.drawCircle(x0, y0, r, ring)
         }
