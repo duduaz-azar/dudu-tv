@@ -32,8 +32,6 @@ jobs:
             echo "$KS" | base64 -d > "$RUNNER_TEMP/dudu.keystore"
             echo "DUDU_KEYSTORE=$RUNNER_TEMP/dudu.keystore" >> "$GITHUB_ENV"
             echo "signing with the key from secrets"
-          elif [ -f app/debug.keystore ]; then
-            echo "::warning::DUDU_KEYSTORE_B64 is not set; signing with app/debug.keystore from the repo"
           else
             echo "::error::No signing key: add the DUDU_KEYSTORE_B64 secret"; exit 1
           fi

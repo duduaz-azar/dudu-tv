@@ -23,7 +23,7 @@ android {
         // file named in DUDU_KEYSTORE. The same key must sign every build, or TVs can't install updates.
         getByName("debug") {
             val ks = System.getenv("DUDU_KEYSTORE")?.takeIf { it.isNotBlank() && file(it).exists() }
-            storeFile = if (ks != null) file(ks) else file("debug.keystore")
+            storeFile = if (ks != null) file(ks) else null
             storePassword = System.getenv("DUDU_KEYSTORE_PASS") ?: "android"
             keyAlias = System.getenv("DUDU_KEY_ALIAS") ?: "androiddebugkey"
             keyPassword = System.getenv("DUDU_KEY_PASS") ?: "android"
