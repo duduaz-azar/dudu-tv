@@ -22,8 +22,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.14.3' }
       - id: ver
-        # Builds 101-138 came from the azar-vip repo; this repo continues from 141 so TVs keep updating.
-        run: echo "code=$((GITHUB_RUN_NUMBER + 140))" >> "$GITHUB_OUTPUT"
+        # Builds 101-144 came from earlier repos; this one continues from 151 so TVs keep updating.
+        run: echo "code=$((GITHUB_RUN_NUMBER + 150))" >> "$GITHUB_OUTPUT"
       - name: Signing key from secret
         env:
           KS: ${{ secrets.DUDU_KEYSTORE_B64 }}
