@@ -19,11 +19,14 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     signingConfigs {
+        // The signing key is never in the repo: CI writes it from the DUDU_KEYSTORE_B64 secret to the
+        // file named in DUDU_KEYSTORE. The same key must sign every build, or TVs can't install updates.
         getByName("debug") {
-            storeFile = file("debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            val ks = System.getenv("DUDU_KEYSTORE")?.takeIf { it.isNotBlank() && file(it).exists() }
+            storeFile = if (ks != null) file(ks) else file("debug.keystore")
+            storePassword = System.getenv("DUDU_KEYSTORE_PASS") ?: "android"
+            keyAlias = System.getenv("DUDU_KEY_ALIAS") ?: "androiddebugkey"
+            keyPassword = System.getenv("DUDU_KEY_PASS") ?: "android"
         }
     }
     buildTypes {

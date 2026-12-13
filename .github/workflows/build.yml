@@ -24,6 +24,19 @@ jobs:
       - id: ver
         # Builds 101-138 came from the azar-vip repo; this repo continues from 141 so TVs keep updating.
         run: echo "code=$((GITHUB_RUN_NUMBER + 140))" >> "$GITHUB_OUTPUT"
+      - name: Signing key from secret
+        env:
+          KS: ${{ secrets.DUDU_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/dudu.keystore"
+            echo "DUDU_KEYSTORE=$RUNNER_TEMP/dudu.keystore" >> "$GITHUB_ENV"
+            echo "signing with the key from secrets"
+          elif [ -f app/debug.keystore ]; then
+            echo "::warning::DUDU_KEYSTORE_B64 is not set; signing with app/debug.keystore from the repo"
+          else
+            echo "::error::No signing key: add the DUDU_KEYSTORE_B64 secret"; exit 1
+          fi
       - name: Build
         run: |
           set -o pipefail
@@ -41,7 +54,8 @@ jobs:
   # Puts the build on the site (/api/app/dudutv/latest + /app/dudutv.apk) from the origin's own runner.
   publish:
     needs: build
-    if: github.ref == 'refs/heads/main'
+    # Only this repo's own pushes to main reach the self-hosted runner (never forks or pull requests).
+    if: github.repository == 'duduaz-azar/dudu-tv' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: [self-hosted, Linux, X64, azar-origin]
     timeout-minutes: 10
     steps:
