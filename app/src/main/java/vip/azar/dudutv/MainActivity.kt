@@ -254,6 +254,56 @@ fun DuduApp() {
         FireworksOverlay()
     }
     if (askExit) ExitDialog(onExit = { (ctx as? android.app.Activity)?.finish() }, onCancel = { askExit = false })
+    // "What's new" once after an update that changes how the app is used (not on a fresh install).
+    var news by remember {
+        mutableStateOf(Store.int("newsSeen") < NEWS_VERSION && Store.accounts.value.isNotEmpty())
+    }
+    LaunchedEffect(Unit) { if (Store.accounts.value.isEmpty()) Store.setInt("newsSeen", NEWS_VERSION) }
+    if (news) WhatsNewDialog { Store.setInt("newsSeen", NEWS_VERSION); news = false }
+}
+
+/** Raise when [WhatsNewDialog] gets new text, so everyone sees it once more. */
+private const val NEWS_VERSION = 1
+
+@Composable
+fun WhatsNewDialog(onDone: () -> Unit) {
+    val ok = remember { FocusRequester() }
+    val tv = Device.isTv
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDone) {
+        Column(
+            Modifier.widthIn(max = 620.dp).background(NavyDeep, RoundedCornerShape(18.dp))
+                .border(2.dp, Gold, RoundedCornerShape(18.dp)).padding(horizontal = 36.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            DuduLogo(26f)
+            Spacer(Modifier.height(10.dp))
+            Text("מה חדש", color = Yellow, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(14.dp))
+            Text("⏩ הרצה מהירה קדימה ואחורה", color = TextMain, fontSize = 21.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(6.dp))
+            val lines = if (tv) listOf(
+                "לחיצה קצרה על ◀ או ▶ – קפיצה של 10 שניות, כמו קודם.",
+                "החזקה של ▶ – הרצה קדימה. כל לחיצה נוספת על ▶ מאיצה: x2 ← x4 ← x8 ← x16 ← x32.",
+                "◀ בזמן ההרצה מאט, ובסוף מתחיל להריץ אחורה. החזקה של ◀ – הרצה אחורה.",
+                "OK – ממשיכים לצפות מהנקודה שהגעתם. Back – חוזרים למקום שבו התחלתם.",
+                "בשלט עם כפתורי ⏪ ⏩ – הם עושים את אותו הדבר.",
+            ) else listOf(
+                "הכפתורים ⏪ ⏩ במסך הנגן מריצים עכשיו: כל לחיצה מאיצה x2 ← x4 ← x8 ← x16 ← x32.",
+                "הכפתור השני מאט, ובסוף הופך כיוון.",
+                "לחיצה על ▶ או על ההודעה בפינה – ממשיכים לצפות מהנקודה שהגעתם.",
+            )
+            lines.forEach { Text("•  $it", color = TextMain, fontSize = 17.sp, lineHeight = 24.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) }
+            Spacer(Modifier.height(12.dp))
+            Text("וגם", color = TextMain, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth())
+            listOf(
+                "✅ ליד פרקים שכבר ראיתם.",
+                "סדרה עם תרגום מובנה לא מקבלת כתוביות כפולות, וכתוביות שכיביתם נשארות כבויות בכל הסדרה.",
+            ).forEach { Text("•  $it", color = TextDim, fontSize = 16.sp, lineHeight = 22.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) }
+            Spacer(Modifier.height(20.dp))
+            TvButton("הבנתי", Modifier.focusRequester(ok), onClick = onDone)
+        }
+        LaunchedEffect(Unit) { kotlinx.coroutines.delay(100); runCatching { ok.requestFocus() } }
+    }
 }
 
 @Composable
@@ -763,7 +813,8 @@ fun EpisodeRow(acc: Account, ep: Episode, pv: Int, onClick: () -> Unit) {
             Spacer(Modifier.width(if (tv) 16.dp else 10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    "פרק ${ep.num}" + (ep.title.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                    (if (p != null && p.dur > 0 && p.pos >= p.dur * 0.9) "✅ " else "") +
+                        "פרק ${ep.num}" + (ep.title.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
                     color = TextMain, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 if (ep.plot.isNotBlank()) Text(ep.plot, color = TextDim, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)

@@ -63,6 +63,9 @@ object PlayQueue {
     }
 }
 
+/** Folder or title names that mean the translation is burned into the video. */
+private val HARDSUB = Regex("מתורגמ|תרגום מובנה|תרגום צרוב|כתוביות מובנות|hard ?sub|heb[ ._-]?subs?\\b|hebsub", RegexOption.IGNORE_CASE)
+
 /** Plain View-based player so the remote's D-pad always reaches the controller. */
 class PlayerActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
@@ -210,6 +213,10 @@ class PlayerActivity : ComponentActivity() {
         // The controller's CC button opens our subtitle panel (language, font, size, background, sync).
         view.setShowSubtitleButton(true)
         view.findViewById<View>(androidx.media3.ui.R.id.exo_subtitle)?.setOnClickListener { showSubPanel() }
+        // ⏪ / ⏩ on screen: x2 → x4 → x8 → x16 → x32 (each press faster; the other one slows down / reverses).
+        view.findViewById<View>(androidx.media3.ui.R.id.exo_ffwd)?.setOnClickListener { if (!item.live) stepScrub(1) }
+        view.findViewById<View>(androidx.media3.ui.R.id.exo_rew)?.setOnClickListener { if (!item.live) stepScrub(-1) }
+        osd.setOnClickListener { if (scrub != 0) endScrub(play = true) }
         subPanel = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setBackgroundColor(Color.parseColor("#F007142A"))
@@ -223,6 +230,9 @@ class PlayerActivity : ComponentActivity() {
 
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                // ▶ pressed on screen (phone) while fast-forwarding: play from where the scan got to.
+                if (isPlaying && scrub != 0) endScrub(play = false)
+                if (scrub != 0) return
                 if (isPlaying) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); saveProgress() }
             }
@@ -244,11 +254,10 @@ class PlayerActivity : ComponentActivity() {
                 checkVideo(tracks)
                 if (subsChecked || item.subs == null || tracks.isEmpty) return
                 subsChecked = true
-                val textLangs = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-                    .flatMap { g -> (0 until g.length).mapNotNull { norm(g.getTrackFormat(it).language) } }.toSet()
-                val needHe = "he" !in textLangs
-                val needEn = "en" !in textLangs
-                if (needHe || needEn) fetchSubs(needHe, needEn)
+                // Subtitles turned off for this title, or translated into the picture ("מתורגם"): don't add
+                // downloaded ones on top. They're fetched later if the viewer turns subtitles on.
+                if (ccMode == 2 || hardSubbed()) { subsSkipped = true; return }
+                fetchMissingSubs(tracks)
             }
         })
         session = runCatching { androidx.media3.session.MediaSession.Builder(this, player).build() }.getOrNull()
@@ -285,7 +294,9 @@ class PlayerActivity : ComponentActivity() {
         if (urlOverride == null) triedAlt = false
         subTexts = emptyList(); subOffset = 0; syncMode = false
         subsChecked = false
+        subsSkipped = false
         audioChecked = false
+        applySubsOff()
         http.setDefaultRequestProperties(it.headers)
         it.liveKey?.let { k -> Store.addRecentLive(k) }
         watchTelegram(it)
@@ -506,6 +517,26 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
+    private var subsSkipped = false
+
+    private fun fetchMissingSubs(tracks: Tracks) {
+        val textLangs = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+            .flatMap { g -> (0 until g.length).mapNotNull { norm(g.getTrackFormat(it).language) } }.toSet()
+        val needHe = "he" !in textLangs
+        val needEn = "en" !in textLangs
+        if (needHe || needEn) fetchSubs(needHe, needEn)
+    }
+
+    /** The provider marks titles whose translation is burned into the picture. */
+    private fun hardSubbed(): Boolean {
+        val v = item.vod
+        val text = listOfNotNull(item.title, v?.name, v?.let { Xtream.catNames["${it.acc}:${it.cat}"] }).joinToString(" ")
+        return HARDSUB.containsMatchIn(text)
+    }
+
+    /** Remembered per series / movie: subtitles off stays off for the next episodes too. */
+    private val subOffKey get() = (item.vod?.key ?: item.progressKey)?.let { "suboff:$it" }
+
     /** Adds missing Hebrew (Wizdom, else OpenSubtitles) and English (OpenSubtitles) subtitles. Hebrew stays the default. */
     private fun fetchSubs(needHe: Boolean, needEn: Boolean) {
         val q = item.subs ?: return
@@ -566,6 +597,13 @@ class PlayerActivity : ComponentActivity() {
 
     private var ccMode = 0 // 0 = Hebrew, 1 = English, 2 = off
 
+    /** A title whose subtitles were turned off starts with them off (only switches off, never back on by itself). */
+    private fun applySubsOff() {
+        if (ccMode == 2 || subOffKey?.let { Store.flag(it) } != true) return
+        ccMode = 2
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+    }
+
     /** CC key: Hebrew → English → off. */
     private fun cycleSubs() {
         ccMode = (ccMode + 1) % 3
@@ -576,6 +614,8 @@ class PlayerActivity : ComponentActivity() {
             else -> b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
         }
         player.trackSelectionParameters = b.build()
+        subOffKey?.let { k -> if (ccMode == 2) Store.setFlag(k) else Store.clearFlag(k) }
+        if (ccMode != 2 && subsSkipped && subTexts.isEmpty() && item.subs != null) { subsSkipped = false; fetchMissingSubs(player.currentTracks) }
         showOsd(when (ccMode) { 0 -> "כתוביות: עברית"; 1 -> "Subtitles: English"; else -> "כתוביות כבויות" })
     }
 
@@ -661,6 +701,17 @@ class PlayerActivity : ComponentActivity() {
         if (skipBtn.visibility == View.VISIBLE && !view.isControllerFullyVisible) {
             if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) { if (down) skipAction(); return true }
             if (event.keyCode == KeyEvent.KEYCODE_BACK && skipMode == 2) { if (down) dismissNext(); return true }
+        }
+        if (scrub != 0) { if (down) scrubKey(event); return true }
+        if (down && event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) { stepScrub(1); return true }
+        if (down && event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) { stepScrub(-1); return true }
+        // Holding ◀ / ▶ (started while the controls were hidden) starts fast rewind / forward.
+        if (down && (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            if (event.repeatCount == 0) holdFromHidden = !view.isControllerFullyVisible
+            else {
+                if (holdFromHidden && event.repeatCount == 2) stepScrub(if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1)
+                if (holdFromHidden) return true
+            }
         }
         if (syncMode) { if (down) syncKey(event.keyCode); return true }
         // CC / Menu / Info: the subtitle panel.
@@ -761,6 +812,91 @@ class PlayerActivity : ComponentActivity() {
 
     /** Back during the countdown: stay and watch the credits. */
     private fun dismissNext() { nextDismissed = true; skipMode = 0; skipBtn.visibility = View.GONE }
+
+    // ---------------------------------------------------------------- Fast forward / rewind x2…x32
+    private val SCRUB_SPEEDS = intArrayOf(2, 4, 8, 16, 32)
+    /** Signed step: +1 = x2 forward … +5 = x32 forward, -1 = x2 back …; 0 = normal playback. */
+    private var scrubLevel = 0
+    private val scrub get() = if (scrubLevel == 0) 0 else Integer.signum(scrubLevel) * SCRUB_SPEEDS[Math.abs(scrubLevel) - 1]
+    private var scrubPos = 0L
+    private var scrubFrom = 0L
+    private var scrubLast = 0L
+    private var scrubWasPlaying = false
+    private var holdFromHidden = false
+
+    /**
+     * Moves the position at [scrub] times real time with key-frame seeks while paused. IPTV servers can't
+     * really play at x8, so the picture jumps from frame to frame, like a DVD player's fast forward.
+     */
+    private val scrubTick = object : Runnable {
+        override fun run() {
+            if (scrubLevel == 0) return
+            val now = android.os.SystemClock.uptimeMillis()
+            val dur = player.duration.takeIf { it > 0 }
+            val max = if (dur != null) dur - 3_000 else Long.MAX_VALUE
+            scrubPos = (scrubPos + (now - scrubLast) * scrub).coerceIn(0, max.coerceAtLeast(0))
+            scrubLast = now
+            player.seekTo(scrubPos)
+            showScrubOsd()
+            if (scrubPos == 0L && scrub < 0 || scrubPos == max && scrub > 0) { endScrub(play = true); return }
+            handler.postDelayed(this, 450)
+        }
+    }
+
+    private fun stepScrub(dir: Int) {
+        if (item.live || !player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return
+        if (scrubLevel == 0) {
+            scrubWasPlaying = player.playWhenReady
+            scrubFrom = player.currentPosition
+            scrubPos = scrubFrom
+            scrubLast = android.os.SystemClock.uptimeMillis()
+            scrubLevel = dir
+            player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
+            player.pause()
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            view.hideController()
+            handler.removeCallbacks(scrubTick); handler.postDelayed(scrubTick, 300)
+        } else {
+            scrubLevel = (scrubLevel + dir).coerceIn(-SCRUB_SPEEDS.size, SCRUB_SPEEDS.size)
+            if (scrubLevel == 0) scrubLevel = dir // x2 forward ◀ = x2 back, and the other way round
+        }
+        showScrubOsd()
+    }
+
+    /** OK / ▶ plays from the new place; Back ([cancel]) returns to where the scan started. */
+    private fun endScrub(play: Boolean, cancel: Boolean = false) {
+        if (scrubLevel == 0) return
+        scrubLevel = 0
+        handler.removeCallbacks(scrubTick)
+        player.setSeekParameters(androidx.media3.exoplayer.SeekParameters.DEFAULT)
+        player.seekTo(if (cancel) scrubFrom else scrubPos)
+        if (play) player.play()
+        if (!player.playWhenReady) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        showOsd(if (cancel) "חזרה ל־${fmtTime(scrubFrom)}" else "▶ ${fmtTime(scrubPos)}", 1500)
+    }
+
+    private fun scrubKey(e: KeyEvent) {
+        when (e.keyCode) {
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> if (e.repeatCount == 0) stepScrub(1)
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> if (e.repeatCount == 0) stepScrub(-1)
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MEDIA_PLAY,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PAUSE -> endScrub(play = true)
+            KeyEvent.KEYCODE_BACK -> endScrub(play = scrubWasPlaying, cancel = true)
+        }
+    }
+
+    private fun showScrubOsd() {
+        val s = scrub
+        val arrow = if (s > 0) "⏩" else "⏪"
+        val dur = player.duration.takeIf { it > 0 }?.let { " / " + fmtTime(it) } ?: ""
+        showOsd("$arrow x${Math.abs(s)}   ${fmtTime(scrubPos)}$dur\nOK = נגן · Back = ביטול", 60_000)
+    }
+
+    private fun fmtTime(ms: Long): String {
+        val t = ms / 1000
+        val h = t / 3600; val m = t % 3600 / 60; val sec = t % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+    }
 
     // ---------------------------------------------------------------- Subtitle panel (in the player)
     private lateinit var subPanel: android.widget.LinearLayout
@@ -929,7 +1065,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (::player.isInitialized) { saveProgress(); player.pause() }
+        if (::player.isInitialized) { endScrub(play = false); saveProgress(); player.pause() }
     }
 
     override fun onDestroy() {

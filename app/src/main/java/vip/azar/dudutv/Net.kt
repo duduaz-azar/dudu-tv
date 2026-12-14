@@ -238,12 +238,16 @@ object Xtream {
     private fun catAction(kind: String) = when (kind) { "live" -> "get_live_categories"; "movie" -> "get_vod_categories"; else -> "get_series_categories" }
     private fun itemsAction(kind: String) = when (kind) { "live" -> "get_live_streams"; "movie" -> "get_vod_streams"; else -> "get_series" }
 
+    /** "account:category id" → folder name, filled whenever the folders are read. */
+    val catNames = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     /** All folders of this account for live / movie / series (small request). */
     suspend fun categories(a: Account, kind: String, force: Boolean = false): List<Category> {
         val f = Net.cachedFile("${a.id}.$kind.cats.json", api(a, catAction(kind)), Net.iptv, force)
         return withContext(Dispatchers.Default) {
             val cl = ArrayList<Category>()
             streamJsonObjects(f) { cl += Category(it["category_id"].orEmpty(), it["category_name"].orEmpty()) }
+            for (c in cl) catNames["${a.id}:${c.id}"] = c.name
             cl.distinctBy { it.id }
         }
     }

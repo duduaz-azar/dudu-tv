@@ -197,6 +197,12 @@ object Store {
 
     fun flag(k: String) = p.getBoolean(k, false)
     fun setFlag(k: String) { p.edit().putBoolean(k, true).apply() }
+    fun clearFlag(k: String) { p.edit().remove(k).apply() }
+    fun int(k: String) = p.getInt(k, 0)
+    fun setInt(k: String, v: Int) { p.edit().putInt(k, v).apply() }
+
+    /** Watched to the end (or within the last 10 %). */
+    fun watched(key: String): Boolean = progress(key)?.let { it.dur > 0 && it.pos >= it.dur * 0.9 } ?: false
 
     /** Telegram videos started but not finished, newest first. */
     fun continueTelegram(): List<Pair<String, Progress>> =
