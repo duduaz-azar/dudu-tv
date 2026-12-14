@@ -935,10 +935,9 @@ class PlayerActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         session?.release(); session = null
-        // Big Telegram videos are streamed again next time; don't let them fill the TV's storage.
+        // Telegram videos are streamed again next time; delete every one after watching so they don't fill the TV's storage.
         if (!floating) PlayQueue.items.filter { it.url.startsWith("tg://") }.forEach { p ->
-            val u = Uri.parse(p.url)
-            if ((u.getQueryParameter("size")?.toLongOrNull() ?: 0L) > 300L * 1024 * 1024) u.pathSegments.lastOrNull()?.toIntOrNull()?.let { Tg.deleteFile(it) }
+            Uri.parse(p.url).pathSegments.lastOrNull()?.toIntOrNull()?.let { Tg.deleteFile(it) }
         }
         handler.removeCallbacksAndMessages(null)
         if (::player.isInitialized) player.release()

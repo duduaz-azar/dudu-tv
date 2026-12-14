@@ -99,6 +99,8 @@ class MainActivity : ComponentActivity() {
             else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         // Look for a newer build on every start (logged to files/update.log).
         lifecycleScope.launch { Updater.check(this@MainActivity) }
+        // Start Telegram in the background when it's set up, so old downloaded videos are trimmed on every start.
+        if (Store.tgKeys.value != null) Tg.start(this)
         lifecycleScope.launch {
             repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
                 Updater.pending.collect { p ->
@@ -1025,6 +1027,8 @@ fun SettingsScreen() {
     val ctx = LocalContext.current
     var status by remember { mutableStateOf<String?>(null) }
     var logLines by remember { mutableStateOf(Updater.readLog()) }
+    var tgSize by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(tg) { tgSize = if (Tg.ready(ctx)) Tg.filesSize() else null }
     val tv = Device.isTv
     val main: @Composable ColumnScope.() -> Unit = {
             Text("הגדרות", color = Yellow, fontSize = 32.sp, fontWeight = FontWeight.Bold)
@@ -1059,6 +1063,14 @@ fun SettingsScreen() {
             status?.let { Text(it, color = Yellow, fontSize = 16.sp, modifier = Modifier.padding(vertical = 8.dp)) }
             SettingsRow {
                 TvButton("רענן קטלוגים") { Net.clearCache(); Xtream.clearMem(); M3u.clearMem(); status = "המטמון נוקה. הקטלוגים ייטענו מחדש" }
+                if (tg != null && tgSize != null) TvButton("נקה וידאו שמור (${sizeText(tgSize!!)})") {
+                    scope.launch {
+                        status = "מנקה וידאו שמור של טלגרם…"
+                        Tg.trimFiles(maxBytes = 0, ttlSec = 0, immunitySec = 0)
+                        tgSize = Tg.filesSize()
+                        status = "וידאו שמור נוקה. נשאר ${sizeText(tgSize ?: 0)}"
+                    }
+                }
                 if (tg != null) TvButton("מחק מפתחות טלגרם") { Tg.logOut(); Store.clearTgKeys(); status = "טלגרם נותק" }
                 TvButton("בדוק עדכון") { scope.launch { Updater.check(ctx, manual = true); logLines = Updater.readLog() } }
             }
@@ -1171,6 +1183,9 @@ private fun SubPreview() {
         )
     }
 }
+
+private fun sizeText(b: Long): String =
+    if (b >= 1L shl 30) String.format(java.util.Locale.US, "%.1f GB", b / 1073741824.0) else "${b shr 20} MB"
 
 /** A row of settings buttons that wraps onto the next line on a narrow screen. */
 @OptIn(ExperimentalLayoutApi::class)

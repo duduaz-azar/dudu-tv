@@ -116,8 +116,41 @@ object Tg {
                     Store.clearTgKeys() // wrong keys: ask again after restart
                 }
             }
+            is AuthorizationStateReady -> if (!trimmed) {
+                trimmed = true
+                // Once per start: keep downloaded Telegram files under 500 MB and drop any unused for 2 days.
+                scope.launch { trimFiles(maxBytes = 500L shl 20, ttlSec = 2 * 24 * 3600, immunitySec = 3600) }
+            }
             else -> Unit
         }
+    }
+
+    private var trimmed = false
+
+    /** Size of TDLib's downloaded files in bytes, or null while TDLib isn't running. */
+    suspend fun filesSize(): Long? = client.getStorageStatisticsFast().ok()?.filesSize
+
+    /**
+     * Deletes downloaded files (videos, photos, thumbnails) until at most [maxBytes] are left,
+     * plus any not opened for [ttlSec]. Files used in the last [immunitySec] are kept. 0/0/0 deletes everything.
+     */
+    suspend fun trimFiles(maxBytes: Long, ttlSec: Int, immunitySec: Int) = client.optimizeStorage(
+        size = maxBytes,
+        ttl = ttlSec,
+        count = if (maxBytes == 0L) 0 else 100_000,
+        immunityDelay = immunitySec,
+        fileTypes = emptyArray(),
+        chatIds = LongArray(0),
+        excludeChatIds = LongArray(0),
+        returnDeletedFileStatistics = false,
+        chatLimit = 0,
+    ).ok()
+
+    /** Starts TDLib (if keys are set) and waits until it is logged in. */
+    suspend fun ready(ctx: Context): Boolean {
+        if (Store.tgKeys.value == null) return false
+        start(ctx)
+        return withTimeoutOrNull(15_000) { auth.first { it is AuthorizationStateReady } } != null
     }
 
     fun sendPhone(number: String) = scope.launch {
