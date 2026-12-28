@@ -199,7 +199,11 @@ fun Modifier.restoreFocus(key: String): Modifier {
 /** Default focus for a screen, unless Back is restoring focus to a specific card (with a fallback if that card never shows up). */
 suspend fun defaultFocus(fr: FocusRequester) {
     kotlinx.coroutines.delay(150)
-    if (UiState.pendingFocus == null) { runCatching { fr.requestFocus() }; return }
+    if (UiState.pendingFocus == null) {
+        // The button may not be laid out yet (opening animation): try again for a moment.
+        repeat(8) { if (runCatching { fr.requestFocus() }.isSuccess) return; kotlinx.coroutines.delay(100) }
+        return
+    }
     kotlinx.coroutines.delay(1200)
     if (UiState.pendingFocus != null) { UiState.pendingFocus = null; runCatching { fr.requestFocus() } }
 }

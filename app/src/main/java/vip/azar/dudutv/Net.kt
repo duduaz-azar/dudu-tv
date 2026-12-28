@@ -606,28 +606,47 @@ object Subs {
             .filter { !it.second.trimStart().startsWith("WEBVTT") }
     }
 
-    /**
-     * Downloads several versions and keeps the one whose length best fits the video
-     * (last line ending around 95% of the running time). A version that runs ~4% long or
-     * short (25 vs 23.976 fps) is rescaled. Returns the UTF-8 text, ready for [retime].
-     */
-    suspend fun best(q: Query, lang: String, durationMs: Long): String? {
-        val cands = (if (lang == "he") wizdomTexts(q, 4) else emptyList()) + osTexts(q, if (lang == "he") "heb" else "eng", 4)
-        if (cands.isEmpty()) return null
-        if (durationMs <= 0) return cands.first().second
+    /** How well the length fits the video (0 = last line at 95% of it), and the text rescaled for 25 / 23.976 fps when that fits better. */
+    private fun fitLength(t: String, durationMs: Long): Pair<String, Double> {
+        val end = lastEndMs(t).toDouble()
+        if (durationMs <= 0 || end <= 0) return t to 1.0
         val fps = 23.976 / 25.0
-        var bestText: String? = null; var bestScore = Double.MAX_VALUE
-        for ((id, t) in cands) {
-            val end = lastEndMs(t).toDouble()
-            if (end <= 0) continue
-            for (scale in listOf(1.0, fps, 1 / fps)) {
-                val r = end * scale / durationMs
-                val score = kotlin.math.abs(r - 0.95) + (if (scale != 1.0) 0.03 else 0.0) + (if (r > 1.01) 1.0 else 0.0)
-                Log.i("Subs", "$lang $id scale=$scale ratio=${"%.3f".format(r)} score=${"%.3f".format(score)}")
-                if (score < bestScore) { bestScore = score; bestText = if (scale == 1.0) t else retime(t, scale, 0) }
+        val (scale, score) = listOf(1.0, fps, 1 / fps).map { scale ->
+            val r = end * scale / durationMs
+            scale to kotlin.math.abs(r - 0.95) + (if (scale != 1.0) 0.03 else 0.0) + (if (r > 1.01) 1.0 else 0.0)
+        }.minBy { it.second }
+        return (if (scale == 1.0) t else retime(t, scale, 0)) to score
+    }
+
+    /** Downloaded subtitles; [heFit] = how well the Hebrew was timed to the English (null = nothing to compare with). */
+    class Found(val he: String?, val en: String?, val heFit: Double?)
+
+    /**
+     * English: the version most others agree with, by length and line times. Hebrew: every version is
+     * aligned to that English one line by line, and the best match wins; without English, by length only.
+     */
+    suspend fun synced(query: Query, needHe: Boolean, durationMs: Long): Found = withContext(Dispatchers.IO) {
+        val q = query.copy(imdb = resolveImdb(query) ?: return@withContext Found(null, null, null))
+        val enJob = async { runCatching { osTexts(q, "eng", 4) }.getOrDefault(emptyList()) }
+        val wizJob = async { if (needHe) runCatching { wizdomTexts(q, 5) }.getOrDefault(emptyList()) else emptyList() }
+        val osHeJob = async { if (needHe) runCatching { osTexts(q, "heb", 4) }.getOrDefault(emptyList()) else emptyList() }
+        val ens = enJob.await().map { fitLength(it.second, durationMs) }
+        val hes = wizJob.await() + osHeJob.await()
+        withContext(Dispatchers.Default) {
+            val times = ens.map { SubSync.starts(it.first).sortedArray() }
+            val enBest = ens.indices.minByOrNull { i ->
+                ens[i].second - 0.05 * ens.indices.count { j -> j != i && SubSync.same(times[i], times[j]) > 0.6 }
             }
+            val en = enBest?.let { ens[it].first }
+            var he: String? = null; var fit: Double? = null
+            if (enBest != null) for ((id, t) in hes) {
+                val a = SubSync.align(t, times[enBest])
+                Log.i("Subs", "he $id fit=${a?.score}")
+                if (a != null && a.score > (fit ?: 0.0)) { he = a.text; fit = a.score }
+            }
+            if (he == null) he = hes.map { fitLength(it.second, durationMs) }.minByOrNull { it.second }?.first
+            Found(he, en, fit)
         }
-        return bestText ?: cands.first().second
     }
 
     /** Subtitles from the public Stremio OpenSubtitles add-on (no key). lang3: "eng" / "heb". */

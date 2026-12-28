@@ -97,7 +97,7 @@ class PlayerActivity : ComponentActivity() {
         player = ExoPlayer.Builder(this)
             // If the phone's hardware decoder can't open a stream, try the next one (e.g. a software decoder) instead of a black picture.
             .setRenderersFactory(androidx.media3.exoplayer.DefaultRenderersFactory(this).setEnableDecoderFallback(true))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(TgAwareFactory(DefaultDataSource.Factory(this, http))))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(TgAwareFactory(DefaultDataSource.Factory(this, http)), embedded))
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
@@ -139,6 +139,10 @@ class PlayerActivity : ComponentActivity() {
         view.resizeMode = RESIZE_MODES[resizeIdx()]
         view.subtitleView?.let { SubStyle.apply(it) }
         root.addView(view)
+        // Downloaded subtitles are drawn here, at the same place as the player's own, so loading or shifting them never stops the video.
+        dlView = androidx.media3.ui.SubtitleView(this).also { SubStyle.apply(it) }
+        (view.findViewById<FrameLayout>(androidx.media3.ui.R.id.exo_content_frame) ?: root)
+            .addView(dlView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         // Phone buttons over the video (shown with the controls): channel list, picture fit, floating window.
         fun toolBtn(label: String, onClick: () -> Unit) = TextView(this).apply {
             text = label
@@ -226,7 +230,7 @@ class PlayerActivity : ComponentActivity() {
         root.addView(subPanel, FrameLayout.LayoutParams((440 * resources.displayMetrics.density).toInt(), FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL or Gravity.END).apply { marginEnd = 40 })
         // Phones: right half up/down = volume, left half = brightness. Live: a tap shows the buttons + programme info.
         view.setOnTouchListener { _, ev -> if (Device.isTv) false else onTouch(ev) }
-        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> updateInfo(v == View.VISIBLE) })
+        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v -> updateInfo(v == View.VISIBLE); if (v == View.VISIBLE) focusPlay() })
 
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -252,12 +256,14 @@ class PlayerActivity : ComponentActivity() {
             override fun onTracksChanged(tracks: Tracks) {
                 checkAudio(tracks)
                 checkVideo(tracks)
-                if (subsChecked || item.subs == null || tracks.isEmpty) return
+                if (subsChecked || item.live || tracks.isEmpty) return
                 subsChecked = true
+                chooseSubs() // what's inside the video comes first
+                if (item.subs == null) return
                 // Subtitles turned off for this title, or translated into the picture ("מתורגם"): don't add
                 // downloaded ones on top. They're fetched later if the viewer turns subtitles on.
                 if (ccMode == 2 || hardSubbed()) { subsSkipped = true; return }
-                fetchMissingSubs(tracks)
+                fetchMissingSubs()
             }
         })
         session = runCatching { androidx.media3.session.MediaSession.Builder(this, player).build() }.getOrNull()
@@ -267,24 +273,18 @@ class PlayerActivity : ComponentActivity() {
         updatePip()
         load(fromStart = intent.getBooleanExtra("fromStart", false))
         handler.post(saver)
+        handler.post(syncTicker)
         view.requestFocus()
+        focusPlay()
     }
 
     private val saver = object : Runnable {
         override fun run() { if (player.isPlaying) saveProgress(); handler.postDelayed(this, 10_000) }
     }
 
-    private fun mediaItem(url: String, subs: List<Pair<File, String>> = emptyList()): MediaItem {
+    private fun mediaItem(url: String): MediaItem {
         val b = MediaItem.Builder().setUri(Uri.parse(url))
         if (url.contains(".m3u8")) b.setMimeType(MimeTypes.APPLICATION_M3U8)
-        if (subs.isNotEmpty()) b.setSubtitleConfigurations(
-            subs.map { (f, lang) ->
-                MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(f))
-                    .setMimeType(if (f.name.endsWith(".vtt")) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP)
-                    .setLanguage(lang).setLabel(if (lang == "he") "עברית" else "English")
-                    .setSelectionFlags(if (lang == "he") C.SELECTION_FLAG_DEFAULT else 0).build()
-            },
-        )
         return b.build()
     }
 
@@ -292,11 +292,15 @@ class PlayerActivity : ComponentActivity() {
         val it = item
         if (urlOverride == null) { epgText = null; videoWarned = false; resetSegments() }
         if (urlOverride == null) triedAlt = false
-        subTexts = emptyList(); subOffset = 0; syncMode = false
+        subJob?.cancel()
+        embedded.reset()
+        subFiles = emptyList(); showDownloaded(null); subOffset = 0; autoShift = 0; autoLocked = false; pendShift = null
         subsChecked = false
         subsSkipped = false
         audioChecked = false
         applySubsOff()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, ccMode == 2).build()
         http.setDefaultRequestProperties(it.headers)
         it.liveKey?.let { k -> Store.addRecentLive(k) }
         watchTelegram(it)
@@ -519,12 +523,75 @@ class PlayerActivity : ComponentActivity() {
 
     private var subsSkipped = false
 
-    private fun fetchMissingSubs(tracks: Tracks) {
-        val textLangs = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-            .flatMap { g -> (0 until g.length).mapNotNull { norm(g.getTrackFormat(it).language) } }.toSet()
-        val needHe = "he" !in textLangs
-        val needEn = "en" !in textLangs
-        if (needHe || needEn) fetchSubs(needHe, needEn)
+    private val embedded = EmbeddedSubs()
+    private var subJob: kotlinx.coroutines.Job? = null
+
+    private class TextTrack(val group: Tracks.Group, val index: Int, val id: String?, val lang: String?)
+
+    /** Full subtitle tracks inside the video (not "forced" ones, which only translate signs). */
+    private fun textTracks(): List<TextTrack> = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g ->
+        (0 until g.length).filter { g.isTrackSupported(it) }.mapNotNull { i ->
+            val f = g.getTrackFormat(i)
+            val label = f.label.orEmpty().lowercase()
+            if (f.selectionFlags and C.SELECTION_FLAG_FORCED != 0 || "forced" in label) return@mapNotNull null
+            val lang = when {
+                embedded.isHebrew(f.id) -> "he" // by its letters, whatever the tag says
+                f.language != null && f.language != C.LANGUAGE_UNDETERMINED -> norm(f.language)
+                "heb" in label || "עבר" in label -> "he"
+                "eng" in label || "אנגל" in label -> "en"
+                else -> null
+            }
+            TextTrack(g, i, f.id, lang)
+        }
+    }
+
+    /** Shows the language in [ccMode]: the track inside the video if there is one, else the downloaded file, else the other language. */
+    private fun chooseSubs() {
+        val b = player.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        var file: SubFile? = null
+        var off = ccMode == 2
+        if (!off) {
+            val inside = textTracks()
+            for (l in if (ccMode == 0) listOf("he", "en") else listOf("en", "he")) {
+                val t = inside.firstOrNull { it.lang == l }
+                if (t != null) { b.setOverrideForType(androidx.media3.common.TrackSelectionOverride(t.group.mediaTrackGroup, t.index)); break }
+                file = subFiles.firstOrNull { it.lang == l }
+                if (file != null) { off = true; break }
+            }
+        }
+        player.trackSelectionParameters = b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, off).build()
+        showDownloaded(file)
+    }
+
+    /**
+     * Uses the subtitles inside the video when they have the chosen language; only otherwise looks on the
+     * subtitle sites. Tracks with no language tag get a few seconds to be recognised by their letters.
+     */
+    private fun fetchMissingSubs() {
+        val q = item.subs ?: return
+        val it0 = item
+        subJob?.cancel()
+        subJob = lifecycleScope.launch {
+            val want = if (ccMode == 1) "en" else "he"
+            var waited = 0
+            while (waited < 16 && textTracks().let { t -> t.none { it.lang == want } && t.any { it.lang == null && !embedded.isKnown(it.id) } }) {
+                kotlinx.coroutines.delay(500); waited++
+            }
+            if (item !== it0) return@launch
+            val inside = textTracks().mapNotNull { it.lang }.toSet()
+            if (want in inside) { chooseSubs(); subsSkipped = true; return@launch }
+            val dur = player.duration.takeIf { it > 0 } ?: 0L
+            val found = runCatching { Subs.synced(q, "he" !in inside, dur) }.getOrNull() ?: return@launch
+            val files = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                listOfNotNull(found.he?.let { SubFile("he", it) }, found.en?.takeIf { "en" !in inside }?.let { SubFile("en", it) })
+            }
+            if (files.isEmpty() || item !== it0) return@launch
+            subFiles = files
+            chooseSubs()
+            if (ccMode != 2) showOsd(files.joinToString(" · ") {
+                if (it.lang == "he") "כתוביות עברית" + (if (found.heFit != null) " (סונכרנו)" else "") else "English subtitles"
+            } + " נטענו")
+        }
     }
 
     /** The provider marks titles whose translation is burned into the picture. */
@@ -537,63 +604,76 @@ class PlayerActivity : ComponentActivity() {
     /** Remembered per series / movie: subtitles off stays off for the next episodes too. */
     private val subOffKey get() = (item.vod?.key ?: item.progressKey)?.let { "suboff:$it" }
 
-    /** Adds missing Hebrew (Wizdom, else OpenSubtitles) and English (OpenSubtitles) subtitles. Hebrew stays the default. */
-    private fun fetchSubs(needHe: Boolean, needEn: Boolean) {
-        val q = item.subs ?: return
-        val key = item.progressKey
-        lifecycleScope.launch {
-            val dur = player.duration.takeIf { it > 0 } ?: 0L
-            val found = ArrayList<Pair<String, String>>()
-            if (needHe) runCatching { Subs.best(q, "he", dur) }.getOrNull()?.let { found += "he" to it }
-            if (needEn) runCatching { Subs.best(q, "en", dur) }.getOrNull()?.let { found += "en" to it }
-            if (found.isEmpty() || item.progressKey != key) return@launch
-            subsChecked = true
-            subTexts = found
-            subOffset = 0
-            applySubs()
-            showOsd(found.joinToString(" · ") { if (it.first == "he") "כתוביות עברית" else "English subtitles" } + " נטענו · תפריט = סנכרון")
+    /** A downloaded subtitle, parsed and ready to draw. */
+    private class SubFile(val lang: String, val text: String) {
+        val cues = ArrayList<androidx.media3.extractor.text.CuesWithTiming>().also { list ->
+            val bytes = text.toByteArray(Charsets.UTF_8)
+            runCatching {
+                androidx.media3.extractor.text.subrip.SubripParser().parse(
+                    bytes, 0, bytes.size, androidx.media3.extractor.text.SubtitleParser.OutputOptions.allCues(),
+                ) { c -> list += c }
+            }.onFailure { android.util.Log.w("Subs", "parse: $it") }
         }
+        val starts: LongArray = SubSync.starts(text).sortedArray()
     }
 
-    /** Original texts of the downloaded subtitles (lang, text); the files are rewritten from these with [subOffset]. */
-    private var subTexts: List<Pair<String, String>> = emptyList()
+    private var subFiles: List<SubFile> = emptyList()
+    private lateinit var dlView: androidx.media3.ui.SubtitleView
+    private var dlNow: SubFile? = null
+    private var dlShown: List<Int> = emptyList()
+    /** The viewer's own shift from the panel. */
     private var subOffset = 0L
-    private var syncMode = false
+    /** Found while playing, by comparing with a subtitle track inside the video. */
+    private var autoShift = 0L
+    private var autoLocked = false
+    private var pendShift: Long? = null
 
-    private fun applySubs() {
-        if (subTexts.isEmpty()) return
-        val files = subTexts.map { (lang, text) ->
-            val f = File(cacheDir, "sub_${lang}_${item.progressKey.hashCode()}_${subOffset}.srt")
-            f.writeText(if (subOffset == 0L) text else Subs.retime(text, 1.0, subOffset), Charsets.UTF_8)
-            f to lang
-        }
-        val pos = player.currentPosition
-        val playing = player.playWhenReady
-        player.setMediaItem(mediaItem(item.url, files), pos)
-        player.prepare()
-        player.playWhenReady = playing
+    private fun showDownloaded(f: SubFile?) {
+        if (f === dlNow) return
+        dlNow = f; dlShown = emptyList()
+        if (::dlView.isInitialized) dlView.setCues(emptyList())
+        handler.removeCallbacks(dlTick)
+        if (f != null) handler.post(dlTick)
     }
 
-    private val applySync = Runnable { applySubs() }
-    private val endSync = Runnable { syncMode = false; showOsd("סנכרון כתוביות: ${fmtOffset()}") }
+    private val dlTick = object : Runnable {
+        override fun run() {
+            val f = dlNow ?: return
+            handler.postDelayed(this, 80)
+            val t = (player.currentPosition - autoShift - subOffset) * 1000
+            val now = ArrayList<Int>(2)
+            for (i in f.cues.indices) { val c = f.cues[i]; if (c.startTimeUs <= t && t < c.startTimeUs + c.durationUs) now += i }
+            if (now == dlShown) return
+            dlShown = now
+            dlView.setCues(now.flatMap { f.cues[it].cues })
+        }
+    }
+
+    /** Every few seconds: recognise an untagged Hebrew track, and keep downloaded lines in step with the video's own subtitles. */
+    private val syncTicker = object : Runnable {
+        override fun run() {
+            handler.postDelayed(this, 3000)
+            if (item.live || ccMode == 2) return
+            if (ccMode == 0 && subOffset == 0L) {
+                val he = textTracks().filter { it.lang == "he" }
+                if (he.isNotEmpty() && (dlNow != null || he.none { it.group.isTrackSelected(it.index) })) { chooseSubs(); return }
+            }
+            val f = dlNow ?: return
+            if (autoLocked && subOffset != 0L) return // the viewer corrected it by hand: leave it
+            val pos = player.currentPosition
+            val r = SubSync.live(f.starts, embedded.starts(maxOf(0, pos - 180_000), pos + 90_000), autoShift)
+            val before = pendShift
+            pendShift = r
+            // Two checks in a row must agree.
+            if (r == null || before == null || Math.abs(r - before) > 250) return
+            autoLocked = true
+            if (r == autoShift && subOffset == 0L) return
+            android.util.Log.i("Subs", "live shift $autoShift -> $r")
+            autoShift = r; subOffset = 0
+        }
+    }
 
     private fun fmtOffset() = (if (subOffset >= 0) "+" else "") + "%.1f".format(subOffset / 1000.0) + " שנ׳"
-
-    /** Menu / info key: left = subtitles earlier, right = later, 0.5 s per press. */
-    private fun syncKey(keyCode: Int): Boolean {
-        when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> subOffset -= 500
-            KeyEvent.KEYCODE_DPAD_RIGHT -> subOffset += 500
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
-                handler.removeCallbacks(endSync); endSync.run(); return true
-            }
-            else -> return true
-        }
-        showOsd("סנכרון כתוביות: ${fmtOffset()}   ◀ מוקדם · מאוחר ▶")
-        handler.removeCallbacks(applySync); handler.postDelayed(applySync, 900)
-        handler.removeCallbacks(endSync); handler.postDelayed(endSync, 6000)
-        return true
-    }
 
     private var ccMode = 0 // 0 = Hebrew, 1 = English, 2 = off
 
@@ -607,15 +687,9 @@ class PlayerActivity : ComponentActivity() {
     /** CC key: Hebrew → English → off. */
     private fun cycleSubs() {
         ccMode = (ccMode + 1) % 3
-        val b = player.trackSelectionParameters.buildUpon()
-        when (ccMode) {
-            0 -> b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).setPreferredTextLanguages("he", "iw", "en")
-            1 -> b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).setPreferredTextLanguages("en", "he", "iw")
-            else -> b.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-        }
-        player.trackSelectionParameters = b.build()
+        chooseSubs()
         subOffKey?.let { k -> if (ccMode == 2) Store.setFlag(k) else Store.clearFlag(k) }
-        if (ccMode != 2 && subsSkipped && subTexts.isEmpty() && item.subs != null) { subsSkipped = false; fetchMissingSubs(player.currentTracks) }
+        if (ccMode != 2 && subsSkipped && subFiles.isEmpty() && item.subs != null) { subsSkipped = false; fetchMissingSubs() }
         showOsd(when (ccMode) { 0 -> "כתוביות: עברית"; 1 -> "Subtitles: English"; else -> "כתוביות כבויות" })
     }
 
@@ -693,7 +767,45 @@ class PlayerActivity : ComponentActivity() {
         load()
     }
 
+    // ---------------------------------------------------------------- Remote: the focus always comes back to ⏯
+    private var lastKeyAt = 0L
+    private var quickSeekAt = 0L
+
+    /**
+     * Media3 only focuses ⏯ when the controls were completely hidden; when they are fading, the focus stays on
+     * (or falls to) the subtitles button. The buttons fade in, so it's tried again until it holds or a key is pressed.
+     */
+    private fun focusPlay() {
+        if (!Device.isTv || item.live) return
+        val b = view.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause) ?: return
+        val key = lastKeyAt
+        for (ms in longArrayOf(0, 150, 350, 700)) handler.postDelayed({
+            if (lastKeyAt == key && subPanel.visibility != View.VISIBLE && !b.isFocused) b.requestFocus()
+        }, ms)
+    }
+
+    /** A menu of the controls (speed, audio) was closed. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::subPanel.isInitialized && PlayQueue.items.isNotEmpty()) focusPlay()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) lastKeyAt = event.eventTime
+        val shown = view.isControllerFullyVisible
+        val focus = currentFocus
+        val handled = handleKey(event)
+        if (item.live) return handled
+        val ok = event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER
+        // A button of the controls was pressed, or the controls just came up.
+        if (event.action == KeyEvent.ACTION_UP && ok && shown && (focus is android.widget.ImageButton || focus is android.widget.Button) &&
+            focus.id != androidx.media3.ui.R.id.exo_overflow_show && focus.id != androidx.media3.ui.R.id.exo_overflow_hide
+        ) focusPlay()
+        else if (event.action == KeyEvent.ACTION_DOWN && !shown) focusPlay()
+        return handled
+    }
+
+    private fun handleKey(event: KeyEvent): Boolean {
         val down = event.action == KeyEvent.ACTION_DOWN
         if (item.live) return liveKey(event, down)
         if (subPanel.visibility == View.VISIBLE) { if (down) subPanelKey(event.keyCode); return true }
@@ -703,17 +815,27 @@ class PlayerActivity : ComponentActivity() {
             if (event.keyCode == KeyEvent.KEYCODE_BACK && skipMode == 2) { if (down) dismissNext(); return true }
         }
         if (scrub != 0) { if (down) scrubKey(event); return true }
+        if (down && event.keyCode != KeyEvent.KEYCODE_DPAD_LEFT && event.keyCode != KeyEvent.KEYCODE_DPAD_RIGHT) quickSeekAt = 0
         if (down && event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) { stepScrub(1); return true }
         if (down && event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND) { stepScrub(-1); return true }
         // Holding ◀ / ▶ (started while the controls were hidden) starts fast rewind / forward.
         if (down && (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-            if (event.repeatCount == 0) holdFromHidden = !view.isControllerFullyVisible
+            if (event.repeatCount == 0) {
+                // ◀ ◀ ◀ / ▶ ▶ ▶ in a row: 10 more seconds each time, with the focus staying on ⏯.
+                val again = view.isControllerFullyVisible && event.eventTime - quickSeekAt < 1500
+                holdFromHidden = !view.isControllerFullyVisible || again
+                if (again) {
+                    quickSeekAt = event.eventTime
+                    if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) player.seekForward() else player.seekBack()
+                    view.showController()
+                    return true
+                }
+            }
             else {
                 if (holdFromHidden && event.repeatCount == 2) stepScrub(if (event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) 1 else -1)
                 if (holdFromHidden) return true
             }
         }
-        if (syncMode) { if (down) syncKey(event.keyCode); return true }
         // CC / Menu / Info: the subtitle panel.
         if (down && (event.keyCode == KeyEvent.KEYCODE_CAPTIONS || event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_INFO)) {
             showSubPanel(); return true
@@ -730,8 +852,8 @@ class PlayerActivity : ComponentActivity() {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> { if (item.live) zap(-1) else showControlsOnPause(); return true }
                 KeyEvent.KEYCODE_DPAD_DOWN -> { if (item.live) zap(1) else showControlsOnPause(); return true }
-                KeyEvent.KEYCODE_DPAD_LEFT -> { if (!item.live) player.seekBack(); view.showController(); return true }
-                KeyEvent.KEYCODE_DPAD_RIGHT -> { if (!item.live) player.seekForward(); view.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_LEFT -> { player.seekBack(); quickSeekAt = event.eventTime; view.showController(); return true }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { player.seekForward(); quickSeekAt = event.eventTime; view.showController(); return true }
                 // OK while watching: pause, and the controls open with the focus on ⏯ (not on the settings gear).
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { player.pause(); showControlsOnPause(); return true }
             }
@@ -759,8 +881,8 @@ class PlayerActivity : ComponentActivity() {
     /** Where the credits start: TheIntroDB, else the end of the last subtitle line, else 40 s before the end. */
     private fun creditsStart(dur: Long): Long {
         seg?.credits?.let { return it.start }
-        subTexts.firstOrNull()?.second?.let { Segments.lastCueEnd(it) }?.let { e ->
-            val t = e + subOffset + 3000
+        subFiles.firstOrNull()?.text?.let { Segments.lastCueEnd(it) }?.let { e ->
+            val t = e + autoShift + subOffset + 3000
             if (t > dur - 8 * 60_000 && t < dur - 5000) return t
         }
         return dur - 40_000
@@ -915,6 +1037,7 @@ class PlayerActivity : ComponentActivity() {
     private fun closeSubPanel() {
         handler.removeCallbacks(hideSubPanel)
         subPanel.visibility = View.GONE
+        focusPlay()
     }
 
     private fun subValue(row: Int): Pair<String, String> = when (row) {
@@ -922,7 +1045,7 @@ class PlayerActivity : ComponentActivity() {
         1 -> "גופן" to SubStyle.FONTS[SubStyle.font]
         2 -> "גודל" to "${SubStyle.size}%"
         3 -> "רקע" to SubStyle.BACKS[SubStyle.back]
-        4 -> "סנכרון" to (if (subTexts.isEmpty()) "לא זמין" else fmtOffset())
+        4 -> "סנכרון" to (if (dlNow == null) "לא זמין" else fmtOffset())
         else -> "איפוס עיצוב" to ""
     }
 
@@ -963,13 +1086,11 @@ class PlayerActivity : ComponentActivity() {
             1 -> SubStyle.nextFont(step)
             2 -> SubStyle.changeSize(SubStyle.size + 10 * step)
             3 -> SubStyle.nextBack(step)
-            4 -> if (subTexts.isNotEmpty()) {
-                subOffset += 500L * step
-                handler.removeCallbacks(applySync); handler.postDelayed(applySync, 900)
-            }
+            4 -> if (dlNow != null) subOffset += 500L * step
             5 -> SubStyle.reset()
         }
         view.subtitleView?.let { SubStyle.apply(it) }
+        SubStyle.apply(dlView)
         renderSubPanel()
     }
 
@@ -987,7 +1108,7 @@ class PlayerActivity : ComponentActivity() {
 
     private fun showControlsOnPause() {
         view.showController()
-        view.post { view.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause)?.requestFocus() }
+        focusPlay()
     }
 
     /** Live: up/down and CH+/- change channel, OK/left/right open the channel list, back closes it. */
