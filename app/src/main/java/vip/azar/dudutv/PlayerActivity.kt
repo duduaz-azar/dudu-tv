@@ -216,7 +216,16 @@ class PlayerActivity : ComponentActivity() {
         handler.post(segTicker)
         // The controller's CC button opens our subtitle panel (language, font, size, background, sync).
         view.setShowSubtitleButton(true)
-        view.findViewById<View>(androidx.media3.ui.R.id.exo_subtitle)?.setOnClickListener { showSubPanel() }
+        view.findViewById<View>(androidx.media3.ui.R.id.exo_subtitle)?.let { cc ->
+            cc.setOnClickListener { showSubPanel() }
+            // Media3 greys it out whenever the video has no subtitle track inside, but downloaded subtitles need it too.
+            view.viewTreeObserver.addOnPreDrawListener {
+                if (!cc.isEnabled) { cc.isEnabled = true; cc.alpha = 1f }
+                true
+            }
+        }
+        // ◀ / ▶ on the progress bar: 2 minutes a press (the default is 1/20 of the film).
+        view.findViewById<androidx.media3.ui.DefaultTimeBar>(androidx.media3.ui.R.id.exo_progress)?.setKeyTimeIncrement(120_000)
         // ⏪ / ⏩ on screen: x2 → x4 → x8 → x16 → x32 (each press faster; the other one slows down / reverses).
         view.findViewById<View>(androidx.media3.ui.R.id.exo_ffwd)?.setOnClickListener { if (!item.live) stepScrub(1) }
         view.findViewById<View>(androidx.media3.ui.R.id.exo_rew)?.setOnClickListener { if (!item.live) stepScrub(-1) }
@@ -294,7 +303,7 @@ class PlayerActivity : ComponentActivity() {
         if (urlOverride == null) triedAlt = false
         subJob?.cancel()
         embedded.reset()
-        subFiles = emptyList(); showDownloaded(null); subOffset = 0; autoShift = 0; autoLocked = false; pendShift = null
+        subFiles = emptyList(); subVer.clear(); showDownloaded(null); subOffset = 0; autoShift = 0; autoLocked = false; pendShift = null
         subsChecked = false
         subsSkipped = false
         audioChecked = false
@@ -555,7 +564,7 @@ class PlayerActivity : ComponentActivity() {
             for (l in if (ccMode == 0) listOf("he", "en") else listOf("en", "he")) {
                 val t = inside.firstOrNull { it.lang == l }
                 if (t != null) { b.setOverrideForType(androidx.media3.common.TrackSelectionOverride(t.group.mediaTrackGroup, t.index)); break }
-                file = subFiles.firstOrNull { it.lang == l }
+                file = versions(l).let { v -> v.getOrNull(subVer[l] ?: 0) }
                 if (file != null) { off = true; break }
             }
         }
@@ -583,12 +592,13 @@ class PlayerActivity : ComponentActivity() {
             val dur = player.duration.takeIf { it > 0 } ?: 0L
             val found = runCatching { Subs.synced(q, "he" !in inside, dur) }.getOrNull() ?: return@launch
             val files = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                listOfNotNull(found.he?.let { SubFile("he", it) }, found.en?.takeIf { "en" !in inside }?.let { SubFile("en", it) })
+                (found.he.map { SubFile("he", it) } + (if ("en" in inside) emptyList() else found.en.map { SubFile("en", it) }))
+                    .also { l -> l.distinctBy { it.lang }.forEach { it.cues; it.starts } } // the ones shown first are parsed here, off the main thread
             }
             if (files.isEmpty() || item !== it0) return@launch
             subFiles = files
             chooseSubs()
-            if (ccMode != 2) showOsd(files.joinToString(" · ") {
+            if (ccMode != 2) showOsd(files.distinctBy { it.lang }.joinToString(" · ") {
                 if (it.lang == "he") "כתוביות עברית" + (if (found.heFit != null) " (סונכרנו)" else "") else "English subtitles"
             } + " נטענו")
         }
@@ -606,18 +616,31 @@ class PlayerActivity : ComponentActivity() {
 
     /** A downloaded subtitle, parsed and ready to draw. */
     private class SubFile(val lang: String, val text: String) {
-        val cues = ArrayList<androidx.media3.extractor.text.CuesWithTiming>().also { list ->
+        val cues by lazy { ArrayList<androidx.media3.extractor.text.CuesWithTiming>().also { list ->
             val bytes = text.toByteArray(Charsets.UTF_8)
             runCatching {
                 androidx.media3.extractor.text.subrip.SubripParser().parse(
                     bytes, 0, bytes.size, androidx.media3.extractor.text.SubtitleParser.OutputOptions.allCues(),
                 ) { c -> list += c }
             }.onFailure { android.util.Log.w("Subs", "parse: $it") }
-        }
-        val starts: LongArray = SubSync.starts(text).sortedArray()
+        } }
+        val starts: LongArray by lazy { SubSync.starts(text).sortedArray() }
     }
 
     private var subFiles: List<SubFile> = emptyList()
+    /** Language → which of its downloaded versions is on (0 = the best match). */
+    private val subVer = HashMap<String, Int>()
+    private fun versions(lang: String) = subFiles.filter { it.lang == lang }
+
+    /** Another downloaded version of the same language, for when the chosen one doesn't fit this video. */
+    private fun changeVersion(step: Int) {
+        val lang = dlNow?.lang ?: return
+        val n = versions(lang).size
+        if (n < 2) return
+        subVer[lang] = Math.floorMod((subVer[lang] ?: 0) + step, n)
+        subOffset = 0; autoShift = 0; autoLocked = false; pendShift = null
+        chooseSubs()
+    }
     private lateinit var dlView: androidx.media3.ui.SubtitleView
     private var dlNow: SubFile? = null
     private var dlShown: List<Int> = emptyList()
@@ -770,18 +793,22 @@ class PlayerActivity : ComponentActivity() {
     // ---------------------------------------------------------------- Remote: the focus always comes back to ⏯
     private var lastKeyAt = 0L
     private var quickSeekAt = 0L
+    private val SEEK_BUTTONS = setOf(
+        androidx.media3.ui.R.id.exo_ffwd_with_amount, androidx.media3.ui.R.id.exo_rew_with_amount,
+        androidx.media3.ui.R.id.exo_ffwd, androidx.media3.ui.R.id.exo_rew,
+    )
 
     /**
      * Media3 only focuses ⏯ when the controls were completely hidden; when they are fading, the focus stays on
      * (or falls to) the subtitles button. The buttons fade in, so it's tried again until it holds or a key is pressed.
      */
-    private fun focusPlay() {
+    private fun focusPlay(after: Long = 0) {
         if (!Device.isTv || item.live) return
         val b = view.findViewById<View>(androidx.media3.ui.R.id.exo_play_pause) ?: return
         val key = lastKeyAt
         for (ms in longArrayOf(0, 150, 350, 700)) handler.postDelayed({
             if (lastKeyAt == key && subPanel.visibility != View.VISIBLE && !b.isFocused) b.requestFocus()
-        }, ms)
+        }, after + ms)
     }
 
     /** A menu of the controls (speed, audio) was closed. */
@@ -800,7 +827,7 @@ class PlayerActivity : ComponentActivity() {
         // A button of the controls was pressed, or the controls just came up.
         if (event.action == KeyEvent.ACTION_UP && ok && shown && (focus is android.widget.ImageButton || focus is android.widget.Button) &&
             focus.id != androidx.media3.ui.R.id.exo_overflow_show && focus.id != androidx.media3.ui.R.id.exo_overflow_hide
-        ) focusPlay()
+        ) focusPlay(if (focus.id in SEEK_BUTTONS) 5000 else 0) // jumping: stay on the button for the next presses
         else if (event.action == KeyEvent.ACTION_DOWN && !shown) focusPlay()
         return handled
     }
@@ -881,7 +908,7 @@ class PlayerActivity : ComponentActivity() {
     /** Where the credits start: TheIntroDB, else the end of the last subtitle line, else 40 s before the end. */
     private fun creditsStart(dur: Long): Long {
         seg?.credits?.let { return it.start }
-        subFiles.firstOrNull()?.text?.let { Segments.lastCueEnd(it) }?.let { e ->
+        (dlNow ?: subFiles.firstOrNull())?.text?.let { Segments.lastCueEnd(it) }?.let { e ->
             val t = e + autoShift + subOffset + 3000
             if (t > dur - 8 * 60_000 && t < dur - 5000) return t
         }
@@ -1024,7 +1051,7 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var subPanel: android.widget.LinearLayout
     private var subRow = 0
     private val hideSubPanel = Runnable { closeSubPanel() }
-    private val SUB_ROWS = 6
+    private val SUB_ROWS = 7
 
     private fun showSubPanel() {
         view.hideController()
@@ -1046,6 +1073,7 @@ class PlayerActivity : ComponentActivity() {
         2 -> "גודל" to "${SubStyle.size}%"
         3 -> "רקע" to SubStyle.BACKS[SubStyle.back]
         4 -> "סנכרון" to (if (dlNow == null) "לא זמין" else fmtOffset())
+        5 -> "גרסת כתוביות" to (dlNow?.lang?.let { l -> "${(subVer[l] ?: 0) + 1} מתוך ${versions(l).size}" } ?: "לא זמין")
         else -> "איפוס עיצוב" to ""
     }
 
@@ -1087,7 +1115,8 @@ class PlayerActivity : ComponentActivity() {
             2 -> SubStyle.changeSize(SubStyle.size + 10 * step)
             3 -> SubStyle.nextBack(step)
             4 -> if (dlNow != null) subOffset += 500L * step
-            5 -> SubStyle.reset()
+            5 -> changeVersion(step)
+            6 -> SubStyle.reset()
         }
         view.subtitleView?.let { SubStyle.apply(it) }
         SubStyle.apply(dlView)
@@ -1101,7 +1130,7 @@ class PlayerActivity : ComponentActivity() {
             KeyEvent.KEYCODE_DPAD_DOWN -> { subRow = Math.floorMod(subRow + 1, SUB_ROWS); renderSubPanel() }
             KeyEvent.KEYCODE_DPAD_LEFT -> changeSub(subRow, 1)
             KeyEvent.KEYCODE_DPAD_RIGHT -> changeSub(subRow, -1)
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (subRow == 5) changeSub(5, 1) else closeSubPanel()
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (subRow == 6) changeSub(6, 1) else closeSubPanel()
             KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_CAPTIONS, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> closeSubPanel()
         }
     }

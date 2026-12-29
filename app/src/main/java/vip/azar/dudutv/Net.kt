@@ -618,15 +618,16 @@ object Subs {
         return (if (scale == 1.0) t else retime(t, scale, 0)) to score
     }
 
-    /** Downloaded subtitles; [heFit] = how well the Hebrew was timed to the English (null = nothing to compare with). */
-    class Found(val he: String?, val en: String?, val heFit: Double?)
+    /** Downloaded subtitles, best match first; [heFit] = how well the first Hebrew one was timed to the English (null = it wasn't). */
+    class Found(val he: List<String>, val en: List<String>, val heFit: Double?)
 
     /**
-     * English: the version most others agree with, by length and line times. Hebrew: every version is
-     * aligned to that English one line by line, and the best match wins; without English, by length only.
+     * English: the version most others agree with, by length and line times, comes first. Hebrew: every version is
+     * aligned to that English one line by line, and the best match comes first; then the versions as they were
+     * published, in case the English one belongs to another release. The viewer can switch between them.
      */
     suspend fun synced(query: Query, needHe: Boolean, durationMs: Long): Found = withContext(Dispatchers.IO) {
-        val q = query.copy(imdb = resolveImdb(query) ?: return@withContext Found(null, null, null))
+        val q = query.copy(imdb = resolveImdb(query) ?: return@withContext Found(emptyList(), emptyList(), null))
         val enJob = async { runCatching { osTexts(q, "eng", 4) }.getOrDefault(emptyList()) }
         val wizJob = async { if (needHe) runCatching { wizdomTexts(q, 5) }.getOrDefault(emptyList()) else emptyList() }
         val osHeJob = async { if (needHe) runCatching { osTexts(q, "heb", 4) }.getOrDefault(emptyList()) else emptyList() }
@@ -634,18 +635,24 @@ object Subs {
         val hes = wizJob.await() + osHeJob.await()
         withContext(Dispatchers.Default) {
             val times = ens.map { SubSync.starts(it.first).sortedArray() }
-            val enBest = ens.indices.minByOrNull { i ->
+            val enOrder = ens.indices.sortedBy { i ->
                 ens[i].second - 0.05 * ens.indices.count { j -> j != i && SubSync.same(times[i], times[j]) > 0.6 }
             }
-            val en = enBest?.let { ens[it].first }
-            var he: String? = null; var fit: Double? = null
-            if (enBest != null) for ((id, t) in hes) {
-                val a = SubSync.align(t, times[enBest])
-                Log.i("Subs", "he $id fit=${a?.score}")
-                if (a != null && a.score > (fit ?: 0.0)) { he = a.text; fit = a.score }
-            }
-            if (he == null) he = hes.map { fitLength(it.second, durationMs) }.minByOrNull { it.second }?.first
-            Found(he, en, fit)
+            val ref = enOrder.firstOrNull()?.let { times[it] }
+            val aligned = if (ref == null) emptyList() else hes.mapNotNull { (id, t) ->
+                SubSync.align(t, ref).also { Log.i("Subs", "he $id fit=${it?.score}") }
+            }.sortedByDescending { it.score }
+            val raw = hes.map { fitLength(it.second, durationMs) }.sortedBy { it.second }.map { it.first }
+            Found(distinctTimes(aligned.map { it.text } + raw), distinctTimes(enOrder.map { ens[it].first }), aligned.firstOrNull()?.score)
+        }
+    }
+
+    /** Drops versions timed the same as an earlier one: switching to them would change nothing. */
+    private fun distinctTimes(list: List<String>): List<String> {
+        val kept = ArrayList<LongArray>()
+        return list.filter { t ->
+            val s = SubSync.starts(t).sortedArray()
+            (s.isNotEmpty() && kept.none { SubSync.same(s, it) > 0.9 }).also { if (it) kept += s }
         }
     }
 
